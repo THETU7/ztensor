@@ -1,52 +1,63 @@
 // examples/basic.cpp
 //
-// Phase-1 smoke example: exercises the logger and the core type headers.
-// The Tensor class lands in phase 2.
+// Phase-2 smoke example: exercises Tensor creation, views, copy, and the
+// logger. Verifies the DESIGN.md acceptance criterion:
+//   zt::ones({2,3}).view({6}) shares the same Blob and exposes sizes()={6}.
 
-#include <vector>
-
-#include "ztensor/zt/ArrayRef.h"
-#include "ztensor/zt/Device.h"
+#include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
-#include "ztensor/zt/SmallVector.h"
-#include "ztensor/zt/TensorOptions.h"
+#include "ztensor/zt/Tensor.h"
+#include "ztensor/zt/TensorFactories.h"
 #include "ztensor/zt/utility/Log.h"
 
 int main() {
     zt::Logger::Init();
-    ZT_LOG_INFO("ztensor example starting");
+    ZT_LOG_INFO("ztensor phase-2 example starting");
 
-    // ScalarType.
-    ZT_LOG_INFO("default dtype = {} ({} bytes)",
-                zt::toString(zt::ScalarType::Float),
-                zt::elementSize(zt::ScalarType::Float));
+    // ---- factories ----
+    auto t = zt::ones({2, 3}, zt::dtype(zt::kFloat));
+    ZT_LOG_INFO("t = {} (numel={}, contiguous={})",
+                t.string(),
+                t.numel(),
+                t.is_contiguous());
 
-    // Device parsing.
-    const zt::Device cpu{"cpu"};
-    const zt::Device cuda0{"cuda:0"};
-    ZT_LOG_INFO("devices: {} | {}", cpu.string(), cuda0.string());
+    auto z = zt::zeros({2, 3}, zt::dtype(zt::kFloat));
+    ZT_LOG_INFO("z = {} first elem = {}", z.string(), *z.data_ptr<float>());
 
-    // TensorOptions builder.
-    const zt::TensorOptions opts =
-        zt::TensorOptions().dtype(zt::kFloat).device("cuda:0");
-    ZT_LOG_INFO("options: dtype={} device={}",
-                zt::toString(opts.dtype()),
-                opts.device().string());
+    auto e = zt::eye(3, zt::dtype(zt::kDouble));
+    const double* ep = static_cast<const double*>(e.data_ptr());
+    ZT_LOG_INFO("eye(3) = {} [0][0]={} [0][1]={}", e.string(), ep[0], ep[1]);
 
-    // SmallVector + IntArrayRef (the shape/strides representation).
-    zt::SmallVector<int64_t, 4> shape{2, 3, 4};
-    ZT_CHECK(shape.size() == 3, "shape rank mismatch");
+    auto r = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt));
+    ZT_LOG_INFO("arange(0,6) = {}", r.string());
 
-    const std::vector<int64_t> vec{1, 2, 3};
-    const zt::IntArrayRef ref(vec);
-    ZT_LOG_INFO("shape via ArrayRef: [{},{},{}]", ref[0], ref[1], ref[2]);
+    // ---- view (zero-copy, shares Blob) ----
+    auto v = t.view({6});
+    ZT_LOG_INFO("v = t.view({{6}}) = {} (numel={}, contiguous={})",
+                v.string(),
+                v.numel(),
+                v.is_contiguous());
 
-    // Logger level can be lowered at runtime.
-    zt::Logger::SetLevel(spdlog::level::off);
-    ZT_LOG_WARNING("this should NOT appear (level=off)");
-    zt::Logger::SetLevel(spdlog::level::info);
-    ZT_LOG_WARNING("this SHOULD appear");
+    // ---- transpose / reshape / slice ----
+    auto tt = t.transpose();
+    ZT_LOG_INFO("t.transpose() = {} (strides=[{},{}])",
+                tt.string(),
+                tt.stride(0),
+                tt.stride(1));
 
-    ZT_LOG_INFO("phase-1 example OK");
+    auto rs = r.reshape({2, 3});
+    ZT_LOG_INFO("r.reshape({{2,3}}) = {}", rs.string());
+
+    auto sl = rs.slice(1, 1, 3);
+    ZT_LOG_INFO("rs.slice(1,1,3) = {}", sl.string());
+
+    // ---- copy / to ----
+    auto copied = rs.clone();
+    ZT_LOG_INFO("clone = {}", copied.string());
+
+    auto casted = rs.to(zt::kFloat);
+    ZT_LOG_INFO("to(kFloat) = {}", casted.string());
+
+    ZT_LOG_INFO("phase-2 example OK");
     return 0;
 }

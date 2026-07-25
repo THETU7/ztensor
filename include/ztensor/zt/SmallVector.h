@@ -211,4 +211,15 @@ private:
     std::size_t capacity_ = N;
 };
 
+template<typename T, std::size_t N>
+inline bool operator==(const SmallVector<T, N>& a,
+                       const SmallVector<T, N>& b) noexcept {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
+}
+template<typename T, std::size_t N>
+inline bool operator!=(const SmallVector<T, N>& a,
+                       const SmallVector<T, N>& b) noexcept {
+    return !(a == b);
+}
+
 }  // namespace zt

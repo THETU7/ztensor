@@ -10,6 +10,15 @@
 
 #pragma once
 
+// GCC's -Winit-list-lifetime fires on the initializer_list constructor below,
+// but the backing temporary lives to the end of the full expression — exactly
+// the lifetime an ArrayRef function argument needs (cf. PyTorch IntArrayRef).
+// Silence the warning for this header only.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winit-list-lifetime"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -54,7 +63,10 @@ public:
     ArrayRef(const std::array<T, N>& arr) noexcept  // NOLINT(runtime/explicit)
         : data_(arr.data()), length_(N) {}
 
-    // From initializer_list.
+    // From initializer_list. NOTE: GCC's -Winit-list-lifetime fires here even
+    // though the backing array lives to the end of the full expression, which
+    // is sufficient for an ArrayRef used as a function argument. The warning
+    // is therefore silenced at the top of this header (see file-level pragma).
     ArrayRef(std::initializer_list<T> il) noexcept  // NOLINT(runtime/explicit)
         : data_(il.begin() == il.end() ? nullptr : il.begin()),
           length_(il.size()) {}
@@ -118,3 +130,7 @@ inline bool operator!=(ArrayRef<T> a, ArrayRef<T> b) noexcept {
 using IntArrayRef = ArrayRef<int64_t>;
 
 }  // namespace zt
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif

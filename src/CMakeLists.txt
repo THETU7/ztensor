@@ -12,6 +12,9 @@ set(_zt_public_headers
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorOptions.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/ArrayRef.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/SmallVector.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Blob.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Tensor.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorFactories.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/utility/Log.h
 )
 
@@ -20,6 +23,10 @@ set(_zt_sources
     core/ScalarType.cpp
     core/Device.cpp
     core/TensorOptions.cpp
+    core/Blob.cpp
+    core/MemoryManager.cpp
+    core/Tensor.cpp
+    factory/TensorFactories.cpp
     utility/Log.cpp
 )
 
