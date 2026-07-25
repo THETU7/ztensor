@@ -1,0 +1,63 @@
+---
+# ztensor clang-format config (Google style, 4-space indent)
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++17
+
+# Indentation
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+
+# Line length
+ColumnLimit: 80
+ReflowComments: true
+
+# Pointers / references
+DerivePointerAlignment: false
+PointerAlignment: Left
+DeriveLineEnding: false
+LineEnding: DeriveLF
+
+# Braces
+BreakBeforeBraces: Attach
+BreakConstructorInitializers: BeforeColon
+AlwaysBreakTemplateDeclarations: Yes
+
+# Arguments
+AlignAfterOpenBracket: Align
+BinPackArguments: false
+BinPackParameters: false
+AllowAllParametersOfDeclarationOnNextLine: true
+
+# Includes
+IncludeBlocks: Regroup
+IncludeCategories:
+  # C system headers
+  - Regex: '^<[^/]+\.h>$'
+    Priority: 1
+  # C++ standard headers
+  - Regex: '^<[^/]+>$'
+    Priority: 2
+  # Other libraries (e.g. spdlog, fmt)
+  - Regex: '^<spdlog/.*>'
+    Priority: 3
+  - Regex: '^<fmt/.*>'
+    Priority: 3
+  # ztensor public headers
+  - Regex: '^"ztensor/.*"'
+    Priority: 4
+  # ztensor private headers
+  - Regex: '^".*"$'
+    Priority: 5
+SortIncludes: CaseInsensitive
+
+# Misc
+CompactNamespaces: false
+FixNamespaceComments: true
+NamespaceIndentation: None
+SpaceAfterCStyleCast: false
+SpaceAfterTemplateKeyword: false
+SpacesBeforeTrailingComments: 2

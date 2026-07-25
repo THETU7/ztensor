@@ -1,0 +1,800 @@
+# ztensor 设计文档
+
+> 一个简洁的 C++17 CPU + CUDA tensor 库（不含 autograd）。
+>
+> 设计原则：**PyTorch 的脸（公共 API），Open3D 的骨架（C++ 实现架构）**。
+
+---
+
+## 0. 文档目的与读者
+
+本文档是 ztensor 的**唯一权威设计依据**，后续所有实现均以此为准。如实现与本文档冲突，以本文档为准（除非显式更新本文档）。
+
+读者：ztensor 的设计与实现者。
+
+---
+
+## 1. 项目定位
+
+| 项 | 取值 |
+|---|---|
+| 语言标准 | C++17（`CMAKE_CXX_EXTENSIONS OFF`） |
+| 后端 | CPU（OpenMP）+ CUDA（NVRTC/cuBLAS 暂不引入） |
+| 自动微分 | **不支持** |
+| 命名空间 | `zt`（`zt::Tensor`、`zt::empty`） |
+| 公共 API 形态 | 仿 PyTorch（`TensorBase.h` + `TensorBody.h` 去除 SymInt/autograd） |
+| 内部架构 | 仿 Open3D（Tensor = 视图 + 共享 `Blob`，无 `TensorImpl` 间接层） |
+| 分发机制 | 设备 if-else + dtype 宏（**不**引入 PyTorch op dispatcher） |
+| 日志 | **spdlog**（系统安装 + `find_package` + compiled 静态库） |
+
+**首期范围**：逐元素四则 + fill/zero/copy；形状操作 view/reshape/permute/transpose/contiguous；规约 sum/mean/max/min。**不含 matmul**（二期）。
+
+---
+
+## 2. 已确认的技术决策
+
+### 2.1 工具链（已验证可用）
+
+| 工具 | 版本 | 用途 |
+|---|---|---|
+| CMake | 4.3.0 | 构建 |
+| CUDA | 13.2 | GPU 后端 |
+| clang-format | 系统自带 | 代码格式（Google style） |
+| clang-tidy | 系统自带 | 静态检查 |
+| git-cliff | 2.13.1 | changelog |
+| spdlog | 1.15.3 | 内部日志（系统安装） |
+
+### 2.2 工程决策
+
+| 决策 | 选定 | 理由 |
+|---|---|---|
+| 命名空间 | `zt` | 短名，调用简洁 |
+| CPU 并行 | **OpenMP** | `#pragma omp parallel for`，`-fopenmp` |
+| 首期算子 | 逐元素四则 + 形状操作 + 规约（无 matmul） | 零第三方依赖，覆盖核心范式 |
+| CUDA 默认 | **OFF**（`-DBUILD_CUDA_MODULE=ON` 开启） | 无 GPU 也能编译，CI 友好 |
+| spdlog 引入 | **系统安装 + `find_package(spdlog CONFIG)`** | 已装 1.15.3，最轻量 |
+| spdlog 模式 | **compiled 静态库** | 链接 `spdlog::spdlog`，编译产物小 |
+
+---
+
+## 3. 参考仓库映射
+
+| 关注点 | 参考来源 | 关键文件 |
+|---|---|---|
+| Tensor 公共方法签名 | PyTorch | `/home/thetu/git/pytorch/aten/src/ATen/core/TensorBase.h`（手写查询方法） |
+| Tensor 运算符形态 | PyTorch | `/home/thetu/git/pytorch/aten/src/ATen/TensorOperators.h`（自由运算符三重载宏） |
+| 工厂函数签名 | PyTorch | `/home/thetu/git/pytorch/aten/src/ATen/native/native_functions.yaml` |
+| `ScalarType` 枚举 | PyTorch | `/home/thetu/git/pytorch/c10/core/ScalarType.h` |
+| `Device`/`DeviceType` | PyTorch | `/home/thetu/git/pytorch/c10/core/Device.h`、`DeviceType.h` |
+| `TensorOptions` | PyTorch | `/home/thetu/git/pytorch/c10/core/TensorOptions.h` |
+| `ArrayRef`/`SmallVector` | PyTorch | `/home/thetu/git/pytorch/c10/util/ArrayRef.h`、`DimVector.h` |
+| **Tensor 内部实现** | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/Tensor.{h,cpp}` |
+| `Blob`（内存所有者） | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/Blob.h` |
+| `MemoryManager` 分发 | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/MemoryManager.{h,cpp}` |
+| `ParallelFor` 并行原语 | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/ParallelFor.h` |
+| `Dispatch.h` dtype 宏 | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/Dispatch.h` |
+| `Indexer`/`TensorRef` | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/Indexer.h` |
+| 算子四件套模式 | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/kernel/BinaryEW{.h,.cpp,CPU.cpp,CUDA.cu}` |
+| CUDA 宏（host/device） | Open3D | `/home/thetu/git/Open3D/cpp/open3d/core/CUDAUtils.h` |
+| CMake / `-Werror` | Open3D | `/home/thetu/git/Open3D/CMakeLists.txt`、`cmake/Open3DShowAndAbortOnWarning.cmake` |
+| spdlog 日志封装 | Open3D | `/home/thetu/git/Open3D/cpp/open3d/utility/Logging.h`（`LogInfo/LogWarning/LogError` 宏） |
+| 架构思想 | Open3D | `/home/thetu/git/Open3D/docs/tensor_design_summary.md` |
+
+---
+
+## 4. 架构设计
+
+### 4.1 分层（4 层）
+
+```
+┌─────────────────────────────────────────────────────┐
+│ 用户 API 层  zt::Tensor + 自由函数(empty/zeros/…)    │  ← PyTorch 形态
+├─────────────────────────────────────────────────────┤
+│ 算子层  zt::kernel::Op（设备分发 + dtype dispatch）   │  ← Open3D 模式
+├─────────────────────────────────────────────────────┤
+│ 后端层  OpCPU.cpp / OpCUDA.cu（共享 OpImpl.h）        │
+│         + ParallelFor(CPU=OpenMP / CUDA=grid-stride) │
+├─────────────────────────────────────────────────────┤
+│ 核心层  Tensor / Blob / MemoryManager /              │
+│         ScalarType / Device / TensorOptions / Log    │
+└─────────────────────────────────────────────────────┘
+```
+
+### 4.2 Tensor 核心成员（Open3D 五元组，**不**引入 TensorImpl）
+
+```cpp
+namespace zt {
+
+class Tensor {
+public:
+    // ── 查询（仿 PyTorch TensorBase.h）──────────────
+    int64_t dim() const;
+    int64_t ndimension() const;            // = dim()
+    IntArrayRef sizes() const;
+    IntArrayRef strides() const;
+    int64_t size(int64_t dim) const;
+    int64_t stride(int64_t dim) const;
+    int64_t numel() const;
+    int64_t nbytes() const;
+    int64_t element_size() const;
+    bool is_contiguous() const;
+    bool defined() const;                  // blob_ != nullptr
+
+    // ── dtype / device ─────────────────────────────
+    ScalarType scalar_type() const;
+    Device device() const;                 // = blob_->GetDevice()
+    bool is_cpu() const;
+    bool is_cuda() const;
+    TensorOptions options() const;
+
+    // ── 数据访问 ───────────────────────────────────
+    void* data_ptr() const;
+    template <typename T> T* data_ptr() const;
+    template <typename T> T item() const;  // 仅 0-d 张量
+
+    // ── 形状操作（零拷贝视图） ────────────────────
+    Tensor contiguous() const;
+    Tensor view(IntArrayRef sizes) const;
+    Tensor reshape(IntArrayRef sizes) const;
+    Tensor permute(IntArrayRef dims) const;
+    Tensor transpose(int64_t dim0, int64_t dim1) const;
+    Tensor transpose() const;              // 2-D 转置
+    Tensor squeeze() const;
+    Tensor squeeze(int64_t dim) const;
+    Tensor unsqueeze(int64_t dim) const;
+    Tensor expand(IntArrayRef sizes) const;
+    Tensor broadcast_to(IntArrayRef sizes) const;
+    Tensor flatten(int64_t start = 0, int64_t end = -1) const;
+    Tensor slice(int64_t dim, int64_t start, int64_t end, int64_t step = 1) const;
+    Tensor clone() const;
+
+    // ── 转换 ──────────────────────────────────────
+    Tensor to(TensorOptions options, bool copy = false) const;
+    Tensor to(ScalarType dtype, bool copy = false) const;
+    Tensor to(Device device, ScalarType dtype, bool copy = false) const;
+    Tensor cpu() const;
+    Tensor cuda() const;
+
+    // ── inplace ───────────────────────────────────
+    Tensor& fill_(Scalar v);
+    Tensor& zero_();
+    Tensor& copy_(const Tensor& src, bool non_blocking = false);
+
+    // ── 算术（成员 + 自由运算符三重载） ──────────
+    Tensor add(const Tensor& other, Scalar alpha = 1) const;
+    Tensor sub(const Tensor& other, Scalar alpha = 1) const;
+    Tensor mul(const Tensor& other) const;
+    Tensor div(const Tensor& other) const;
+    Tensor neg() const;
+    Tensor& add_(const Tensor& other, Scalar alpha = 1);
+    Tensor& sub_(const Tensor& other, Scalar alpha = 1);
+    // …（Scalar 重载）
+
+    Tensor operator-() const;              // → neg()
+    Tensor& operator+=(const Tensor& o);
+    Tensor& operator-=(const Tensor& o);
+    Tensor& operator*=(const Tensor& o);
+    Tensor& operator/=(const Tensor& o);
+
+    // ── 规约 ──────────────────────────────────────
+    Tensor sum(std::optional<ScalarType> dtype = std::nullopt) const;
+    Tensor sum(IntArrayRef dims, bool keepdim = false,
+               std::optional<ScalarType> dtype = std::nullopt) const;
+    Tensor mean(...) const;
+    Tensor max(...) const;
+    Tensor min(...) const;
+
+private:
+    SmallVector<int64_t, 4> shape_;
+    SmallVector<int64_t, 4> strides_;      // 以"元素数"计（非字节），支持负 stride
+    void* data_ptr_ = nullptr;             // 指向 blob 内起始（可能 ≠ blob 头）
+    ScalarType dtype_ = ScalarType::Undefined;
+    std::shared_ptr<Blob> blob_;           // 唯一内存所有者，view/slice 共享
+};
+
+}  // namespace zt
+```
+
+**关键语义**（仿 Open3D）：
+- 切片/转置/view 不碰数据，只新建 Tensor 复用同一 `blob_`。
+- `blob_->GetDevice()` 提供 device（Tensor 不重复存储）。
+- strides 单位是**元素数**（非字节），与 Open3D 一致、与 PyTorch 不同（PyTorch 字节计）。这是有意的，便于 stride 算术。
+
+### 4.3 Blob（唯一内存所有者）
+
+```cpp
+namespace zt {
+
+class Blob {
+public:
+    // 1) 内部分配
+    Blob(int64_t byte_size, const Device& device);
+    // 2) 包裹外部内存（from_blob / 外部 buffer），析构调 deleter
+    Blob(const Device& device, void* data_ptr, std::function<void(void*)> deleter);
+    ~Blob();
+
+    void* GetDataPtr() const { return data_ptr_; }
+    const Device& GetDevice() const { return device_; }
+
+private:
+    void* data_ptr_ = nullptr;
+    Device device_;
+    std::function<void(void*)> deleter_;   // 为空则 MemoryManager::Free
+    // 注：与 Open3D 一致，**不存 byte_size**（兼容负 stride 指向起始前）
+};
+
+}  // namespace zt
+```
+
+### 4.4 MemoryManager（按设备分发）
+
+仿 Open3D 三层结构：
+
+```
+MemoryManager（静态门面）
+   └─ GetMemoryManagerDevice(device)  ← unordered_map<DeviceType, impl> 查表
+         ├─ MemoryManagerCPU      (std::malloc / std::free / std::memcpy)
+         └─ MemoryManagerCUDA     (cudaMalloc / cudaFree / cudaMemcpy)  [BUILD_CUDA_MODULE]
+```
+
+统一接口：`Malloc(byte_size, device) / Free(ptr, device) / Memcpy(dst, src, bytes)` + 便捷 `MemcpyFromHost / MemcpyToHost`。`Memcpy` 手动枚举 `(src,dst) ∈ {CPU,CUDA}²` 决定用哪端管理器。
+
+> 首期**不实现** `MemoryManagerCached`（Open3D 的缓存装饰器），留待性能优化阶段。
+
+### 4.5 ScalarType / Device / TensorOptions
+
+```cpp
+namespace zt {
+
+// 首期支持的类型子集（仿 PyTorch c10/core/ScalarType.h）
+enum class ScalarType : int8_t {
+    Undefined, Byte, Char, Short, Int, Long,
+    Half, Float, Double, Bool,
+    // BFloat16 留二期
+};
+constexpr ScalarType kByte, kChar, ..., kBool;   // 每个值一个常量
+
+// 仿 PyTorch c10/core/DeviceType.h（仅 CPU/CUDA）
+enum class DeviceType : int8_t { CPU = 0, CUDA = 1 };
+constexpr DeviceType kCPU, kCUDA;
+
+struct Device {
+    DeviceType type_ = kCPU;
+    int8_t index_ = -1;                   // -1 = 当前默认设备
+    // type() / index() / is_cpu() / is_cuda()
+    // 隐式构造 Device(string)，解析 "cuda:0" / "cpu"
+};
+
+enum class Layout : int8_t { Strided };   // 仅 Strided
+enum class MemoryFormat : int8_t { Contiguous };
+
+// 仿 PyTorch c10/core/TensorOptions.h
+struct TensorOptions {
+    Device device_ = kCPU;
+    ScalarType dtype_ = ScalarType::Float;
+    Layout layout_ = Layout::Strided;
+    // 链式 builder，返回新对象：
+    TensorOptions device(Device) const;
+    TensorOptions dtype(ScalarType) const;
+    template <typename T> TensorOptions dtype() const;
+    TensorOptions layout(Layout) const;
+    // getter
+    Device device() const;
+    ScalarType dtype() const;
+    Layout layout() const;
+};
+
+}  // namespace zt
+```
+
+### 4.6 跨设备分发机制（Open3D 模式，**不**用 PyTorch dispatcher）
+
+#### 4.6.1 dtype → C++ 模板（宏，仿 Open3D `Dispatch.h` / PyTorch `ATen/Dispatch.h`）
+
+```cpp
+// 用法：DISPATCH_SCALARTYPE_TO_TEMPLATE(dtype, [&](){ ... using scalar_t = ...; });
+#define DISPATCH_SCALARTYPE_TO_TEMPLATE(dtype, ...) \
+    [&] {                                           \
+        using scalar_t = ...;                       \
+        return __VA_ARGS__();                       \
+    }()
+// 变体：_WITH_BOOL、_FLOAT_ONLY、_INT_ONLY
+```
+
+#### 4.6.2 设备 → 后端（算子入口 if-else）
+
+```cpp
+// kernel/BinaryEW.cpp
+void BinaryEW(const Tensor& lhs, const Tensor& rhs, Tensor& dst, BinaryEWOpCode op) {
+    ZT_CHECK_DEVICE_SAME(lhs, rhs, dst);
+    // ... shape/broadcast 校验 ...
+    if (lhs.IsCPU())        BinaryEWCPU(...);
+    else if (lhs.IsCUDA())  BinaryEWCUDA(...);   // #ifdef BUILD_CUDA_MODULE
+    else                    ZT_LOG_ERROR("unsupported device");
+}
+```
+
+#### 4.6.3 算子四件套（Open3D `*Impl.h` 模式）
+
+每个算子按 **操作 × 后端** 拆文件：
+
+```
+kernel/
+├── BinaryEW.h          # 统一入口声明：BinaryEW / BinaryEWCPU / BinaryEWCUDA
+├── BinaryEW.cpp        # 设备分发（if-else）
+├── BinaryEWCPU.cpp     # OpenMP 实现
+├── BinaryEWCUDA.cu     # CUDA 实现（仅 BUILD_CUDA_MODULE 编译）
+└── BinaryEWImpl.h      # 共享：element-wise functor + ParallelFor 调用
+                        # #if defined(__CUDACC__) 选签名（仿 Open3D）
+```
+
+CUDA/CPU 共享逻辑的方式：**element-wise functor 模板参数化**，CPU/CUDA 各写一份（差异仅在 functor 的 `host/device` 标注、`ParallelFor` 后端），`Indexer`/`TensorRef`/`OffsetCalculator` 这些 POD 结构两边共享。
+
+### 4.7 ParallelFor（统一并行原语）
+
+仿 Open3D，所有 element-wise / 规约算子的底座：
+
+```cpp
+// ParallelFor.h
+template <typename func_t>
+void ParallelFor(const Device& device, int64_t n, const func_t& func);
+
+// CPU 路径：#pragma omp parallel for（grid-stride）
+// CUDA 路径：
+//   CUDAScopedDevice scoped(device);          // RAII cudaSetDevice
+//   ElementWiseKernel_<128, 4><<<grid, block, 0, cuda::GetStream()>>>(n, func);
+//     // grid-stride loop kernel，单全局流
+```
+
+- 跨设备 lambda 标注宏：`ZT_HOST_DEVICE`（`__host__ __device__`，非 CUDA 退化为空）。
+- 设备切换：`CUDAScopedDevice` RAII（仿 `CUDAScopedDevice`）。
+- 错误检查：`ZT_CUDA_CHECK` / `ZT_CUDA_GET_LAST_ERROR`（仿 `OPEN3D_GET_LAST_CUDA_ERROR`）。
+
+### 4.8 Indexer / TensorRef（POD 传参，仿 Open3D）
+
+为避免在 kernel 里传 `shared_ptr`/`Tensor`，定义可拷贝到 GPU 的定长 POD：
+
+```cpp
+constexpr int MAX_DIMS = 8;
+
+struct TensorRef {
+    void* data_ptr;
+    int ndims;
+    int dtype_byte_size;
+    int64_t shape[MAX_DIMS];
+    int64_t strides[MAX_DIMS];
+};
+
+template <int NARGS>
+struct OffsetCalculator {
+    // 线性 index → 各 input/output 字节偏移，标注 ZT_HOST_DEVICE
+};
+
+class Indexer {
+    // 持有 ≤5 input / ≤2 output 的 TensorRef
+    // GetInputPtr<T>(i, idx) / GetOutputPtr<T>(idx)
+    // 处理广播 + 多维下标
+};
+```
+
+### 4.9 日志（spdlog 封装）
+
+仿 Open3D `Logging.h`，封装成宏，避免散落 spdlog 调用：
+
+```cpp
+// utility/Log.h
+namespace zt {
+
+class Logger {
+public:
+    static void Init();                              // 首次调用时配置 sink/level/pattern
+    template <typename... Args>
+    static void LogInfo_(const char* file, int line, const char* fn, fmt::format_string<Args...>, Args&&...);
+    template <typename... Args>
+    static void LogWarning_(...);
+    template <typename... Args>
+    [[noreturn]] static void LogError_(...);         // 抛 std::runtime_error
+    static void SetLevel(spdlog::level::level_enum);
+};
+
+}  // namespace zt
+
+#define ZT_LOG_INFO(...)    ::zt::Logger::LogInfo_(__FILE__, __LINE__, ZT_FUNCTION, __VA_ARGS__)
+#define ZT_LOG_WARNING(...) ::zt::Logger::LogWarning_(__FILE__, __LINE__, ZT_FUNCTION, __VA_ARGS__)
+#define ZT_LOG_ERROR(...)   ::zt::Logger::LogError_(__FILE__, __LINE__, ZT_FUNCTION, __VA_ARGS__)
+#define ZT_CHECK(cond, ...) do { if (!(cond)) ZT_LOG_ERROR(__VA_ARGS__); } while (0)
+#define ZT_CHECK_EQ(a, b) ZT_CHECK((a) == (b), "check failed: {} == {}", (a), (b))
+// ... NE/LT/LE/GT/GE ...
+```
+
+**约定**：
+- `ZT_LOG_ERROR` 用于不可恢复错误（校验失败、非法 shape/device），抛 `std::runtime_error`。
+- `ZT_LOG_WARNING` 用于可恢复的异常状态。
+- `ZT_LOG_INFO` / `ZT_LOG_DEBUG` 用于调试输出。
+- 默认 level 在 Release 为 `warn`，Debug 为 `debug`；可通过 `Logger::SetLevel` 运行时调整。
+- 算子内部用 `ZT_CHECK_*` 做前置条件校验（device 一致、shape 可广播、dtype 合法等）。
+
+---
+
+## 5. 公共 API 规范（首期实现范围）
+
+### 5.1 工厂函数（自由函数）
+
+```cpp
+namespace zt {
+
+Tensor empty(IntArrayRef size, TensorOptions options = {});
+Tensor zeros(IntArrayRef size, TensorOptions options = {});
+Tensor ones(IntArrayRef size, TensorOptions options = {});
+Tensor full(IntArrayRef size, Scalar fill_value, TensorOptions options = {});
+Tensor arange(Scalar end, TensorOptions options = {});
+Tensor arange(Scalar start, Scalar end, Scalar step = 1, TensorOptions options = {});
+Tensor eye(int64_t n, TensorOptions options = {});
+
+Tensor empty_like(const Tensor& self, TensorOptions options = {});
+Tensor zeros_like(const Tensor& self, TensorOptions options = {});
+Tensor ones_like(const Tensor& self, TensorOptions options = {});
+Tensor full_like(const Tensor& self, Scalar fill_value, TensorOptions options = {});
+
+// 包裹外部内存（零拷贝，用户管生命周期 / 提供 deleter）
+Tensor from_blob(void* data, IntArrayRef sizes, TensorOptions options = {});
+Tensor from_blob(void* data, IntArrayRef sizes, IntArrayRef strides, TensorOptions options = {});
+Tensor from_blob(void* data, IntArrayRef sizes, IntArrayRef strides,
+                 std::function<void(void*)> deleter, TensorOptions options = {});
+
+}  // namespace zt
+```
+
+### 5.2 自由算术运算符（三重载宏，仿 PyTorch `TensorOperators.h`）
+
+```cpp
+// 每个 op 三个重载：(Tensor,Tensor) / (Tensor,Scalar) / (Scalar,Tensor)
+inline Tensor operator+(const Tensor& x, const Tensor& y) { return x.add(y); }
+inline Tensor operator+(const Tensor& x, const Scalar& y) { return x.add(y); }
+inline Tensor operator+(const Scalar& x, const Tensor& y) { return y.add(x); }
+// 同理：- * / == != < <= > >=  （宏展开，避免手写）
+```
+
+### 5.3 首期算子清单
+
+| 类别 | 算子 | 后端 |
+|---|---|---|
+| 逐元素 | `add sub mul div neg`（+ inplace `_` + Scalar 重载） | CPU + CUDA |
+| 填充/拷贝 | `fill_ zero_ copy_` | CPU + CUDA |
+| 形状操作 | `contiguous view reshape permute transpose transpose() squeeze unsqueeze expand broadcast_to flatten slice clone` | 仅 shape 计算（不碰数据），CPU/CUDA 通用 |
+| 规约 | `sum mean max min`（含 `IntArrayRef dims, bool keepdim`） | CPU + CUDA |
+
+**留二期**：matmul/mm/addmm（需 cuBLAS/Eigen）、indexing（高级索引）、rand/arange 的随机数实现细节、Half/BFloat16。
+
+---
+
+## 6. 目录结构（规划）
+
+```
+ztensor/
+├── docs/
+│   └── DESIGN.md                      # ← 本文档
+├── include/
+│   └── ztensor/
+│       └── zt/                        # 公共头
+│           ├── Tensor.h
+│           ├── ScalarType.h
+│           ├── Scalar.h
+│           ├── Device.h
+│           ├── TensorOptions.h
+│           ├── Layout.h
+│           ├── MemoryFormat.h
+│           ├── ArrayRef.h             # IntArrayRef
+│           ├── SmallVector.h
+│           └── utility/
+│               └── Log.h
+├── src/
+│   ├── core/
+│   │   ├── Tensor.cpp
+│   │   ├── Blob.cpp
+│   │   ├── Dtype.cpp
+│   │   ├── Device.cpp
+│   │   ├── TensorOptions.cpp
+│   │   ├── MemoryManager.h            # 内部头
+│   │   ├── MemoryManager.cpp
+│   │   ├── MemoryManagerCPU.cpp
+│   │   ├── MemoryManagerCUDA.cpp      # [BUILD_CUDA_MODULE]
+│   │   ├── ParallelFor.h              # 内部头（ZT_HOST_DEVICE lambda）
+│   │   ├── ParallelFor.cpp
+│   │   ├── ParallelForCUDA.cu         # [BUILD_CUDA_MODULE]
+│   │   ├── Dispatch.h                 # DISPATCH_SCALARTYPE_TO_TEMPLATE
+│   │   ├── Indexer.h                  # TensorRef / OffsetCalculator / Indexer
+│   │   ├── CUDAUtils.h                # ZT_HOST_DEVICE / CUDAScopedDevice / ZT_CUDA_CHECK
+│   │   ├── CUDAUtils.cu               # [BUILD_CUDA_MODULE]
+│   │   └── Scalar.cpp
+│   ├── kernel/                        # 算子四件套
+│   │   ├── BinaryEW.{h,cpp,CPU.cpp,CUDA.cu,Impl.h}
+│   │   ├── UnaryEW.{...}              # neg 等
+│   │   ├── Fill.{...}                 # fill_ / zero_
+│   │   ├── Copy.{...}                 # copy_ / contiguous
+│   │   └── Reduction.{...}            # sum/mean/max/min
+│   ├── factory/
+│   │   └── TensorFactories.cpp        # empty/zeros/ones/full/arange/eye/like/from_blob
+│   └── utility/
+│       └── Log.cpp                    # Logger 实现
+├── tests/                             # GoogleTest（首期可手写 main，二期引入 gtest）
+│   ├── test_tensor.cpp
+│   ├── test_factory.cpp
+│   └── test_kernel.cpp
+├── examples/
+│   └── basic.cpp
+├── cmake/
+│   ├── ZtSetGlobalProperties.cmake    # C++17 / -fPIC / 编译开关传播
+│   ├── ZtWarnings.cmake              # -Wall -Wextra -Werror（含 NVCC）
+│   └── ZtSetupCUDA.cmake             # CUDA arch 探测、NVCC flags
+├── CMakeLists.txt
+├── .clang-format
+├── .clang-tidy
+├── .gitignore
+├── cliff.toml                         # git-cliff 配置
+└── README.md
+```
+
+---
+
+## 7. 工程配置规范
+
+### 7.1 CMake 顶层
+
+```cmake
+cmake_minimum_required(VERSION 3.18)
+project(ztensor LANGUAGES CXX VERSION 0.1.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# ── 选项 ──────────────────────────────────────────
+option(BUILD_CUDA_MODULE  "Build CUDA backend"   OFF)
+option(BUILD_TESTS        "Build unit tests"     ON)
+option(BUILD_EXAMPLES     "Build examples"        ON)
+option(ZT_ENABLE_SANITIZER "Enable ASan/UBSan"   OFF)
+
+# ── CUDA（仅 BUILD_CUDA_MODULE=ON 时启用）─────────
+if(BUILD_CUDA_MODULE)
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    # arch 探测：用户 CMAKE_CUDA_ARCHITECTURES > native(nvidia-smi)
+    include(cmake/ZtSetupCUDA.cmake)
+endif()
+
+# ── 警告（-Wall -Wextra -Werror，含 NVCC）────────
+include(cmake/ZtWarnings.cmake)
+
+# ── spdlog（系统安装）─────────────────────────────
+find_package(spdlog CONFIG REQUIRED)
+
+# ── 子目录 ───────────────────────────────────────
+add_subdirectory(src)
+if(BUILD_TESTS)    add_subdirectory(tests)    endif()
+if(BUILD_EXAMPLES) add_subdirectory(examples) endif()
+```
+
+### 7.2 警告（`cmake/ZtWarnings.cmake`，仿 Open3D）
+
+```cmake
+# GCC/Clang
+add_compile_options(
+    $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-Wall -Wextra -Werror -Wno-unused-parameter>
+)
+# NVCC：host compiler 走 -Xcompiler；NVCC 自身关键警告当错误
+add_compile_options(
+    $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:
+        -Xcompiler=-Wall,-Wextra,-Werror
+        --expt-relaxed-constexpr
+        --expt-extended-lambda        # ZT_HOST_DEVICE lambda 必需
+        --Werror=cross-execution-space-call   # 强制 host/device 标注正确
+    >
+)
+```
+
+> **`--expt-extended-lambda` 是硬依赖**：CUDA 路径的 `ParallelFor(..., [ZT_HOST_DEVICE](int64_t){})` 要求设备 lambda，必须开此 flag。
+
+### 7.3 clang-format（Google style）
+
+```yaml
+# .clang-format
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++17
+IndentWidth: 4
+ColumnLimit: 80
+DerivePointerAlignment: false
+PointerAlignment: Left
+```
+
+### 7.4 clang-tidy
+
+```yaml
+# .clang-tidy
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  modernize-*,
+  readability-*,
+  -modernize-use-trailing-return-type,
+  -readability-named-parameter
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*/ztensor/.*'
+```
+
+CMake 挂钩（可选，首期可手跑）：
+```cmake
+set(CMAKE_CXX_CLANG_TIDY "clang-tidy;-p=${CMAKE_BINARY_DIR}")
+```
+
+### 7.5 git-cliff（Conventional Commits → changelog）
+
+```toml
+# cliff.toml（git-cliff 2.x）
+[git]
+conventional_commits = true
+filter_unconventional = true
+
+[changelog]
+header = "# Changelog\n\n"
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | upper_first }}
+{% for commit in commits %}
+- {{ commit.message | upper_first }}
+{% endfor %}
+{% endfor %}"""
+trim = true
+
+[commit_groups]
+group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
+```
+
+约定：commit 用 `feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:` 前缀。发布时 `git-cliff -o CHANGELOG.md`。
+
+### 7.6 编译开关一致性（Open3D 铁律）
+
+`BUILD_CUDA_MODULE` 必须**同时**控制三处，保持一致：
+1. `target_sources(... FooCUDA.cu)` —— 仅编译 CUDA 源
+2. `target_compile_definitions(... PUBLIC BUILD_CUDA_MODULE)` —— 传播给头文件
+3. 头文件内 `#ifdef BUILD_CUDA_MODULE` —— 控制 `IsCUDA()` 路径
+
+---
+
+## 8. 实施分期（从易到难，每期可独立编译验证）
+
+### 期 1：基建（无 CUDA 也能编）
+
+**产出**：空库能构建，工具链就位。
+
+- [ ] `CMakeLists.txt`（顶层 + `src/CMakeLists.txt`）
+- [ ] `cmake/ZtWarnings.cmake`（`-Wall -Wextra -Werror`）
+- [ ] `.clang-format` / `.clang-tidy`
+- [ ] `cliff.toml` + `CHANGELOG.md` 初始
+- [ ] `.gitignore`（`build/`、`*.o`、`compile_commands.json` 等）
+- [ ] `README.md`（构建说明）
+- [ ] 公共头骨架：`ScalarType.h`、`Device.h`、`TensorOptions.h`、`Layout.h`、`MemoryFormat.h`、`ArrayRef.h`、`SmallVector.h`
+- [ ] `utility/Log.{h,cpp}`（spdlog 封装 + `Logger::Init`）
+- [ ] 验证：一个 `examples/basic.cpp` 打印日志 + 构造空 `TensorOptions`，`cmake -B build && cmake --build build` 通过且 `-Werror` 无报错。
+
+### 期 2：Tensor 语义（CPU 单后端）
+
+**产出**：CPU 上能创建、切片、拷贝 tensor。
+
+- [ ] `Blob.{h,cpp}` + `MemoryManager{.h,.cpp,CPU.cpp}`（CPU 路径）
+- [ ] `Tensor.{h,cpp}` 五元组 + 构造/赋值（含 Open3D 的 `&`/`&&` ref-qualifier 深/浅拷贝区分）
+- [ ] 工厂：`empty/zeros/ones/full/eye/arange/from_blob/empty_like`
+- [ ] 形状操作：`contiguous/view/reshape/permute/transpose/slice/clone`（纯 shape，复用 blob）
+- [ ] `copy_` / `to`（CPU 内）
+- [ ] 验证：`examples/basic.cpp` 做 `auto t = zt::ones({2,3}); auto v = t.view({6});` 打印 sizes/data。
+
+### 期 3：CPU 算子
+
+**产出**：完整 CPU 库。
+
+- [ ] `Dispatch.h`（`DISPATCH_SCALARTYPE_TO_TEMPLATE`）
+- [ ] `Indexer.h`（`TensorRef` / `OffsetCalculator` / `Indexer`）
+- [ ] `ParallelFor.{h,cpp}`（CPU 路径，OpenMP grid-stride）
+- [ ] 算子四件套：`BinaryEW`（add/sub/mul/div）、`UnaryEW`（neg）、`Fill`（fill_/zero_）、`Copy`（contiguous）、`Reduction`（sum/mean/max/min）
+- [ ] `Tensor` 成员方法 + 自由运算符三重载挂接算子
+- [ ] 单元测试（首期手写 assert main；二期换 GoogleTest）
+- [ ] 验证：`zt::ones({4,4}).add(zt::ones({4,4})).sum()` 等价 NumPy 结果。
+
+### 期 4：CUDA 后端
+
+**产出**：双后端跑通。
+
+- [ ] `MemoryManagerCUDA.cpp`（cudaMalloc/cudaFree/cudaMemcpy）
+- [ ] `CUDAUtils.{h,.cu}`（`ZT_HOST_DEVICE` / `CUDAScopedDevice` / `ZT_CUDA_CHECK` / `cuda::GetStream()`）
+- [ ] `ParallelForCUDA.cu`（grid-stride `<<<>>>` kernel）
+- [ ] 每个算子加 `OpCUDA.cu`（共享 `OpImpl.h`）
+- [ ] `Tensor::cuda()` / `to(Device("cuda:0"))`
+- [ ] 验证：`-DBUILD_CUDA_MODULE=ON`，`t.cpu().add(...).cuda().sum()` CPU↔GPU 来回正确。
+
+### 期 5：完善（可选 / 后续）
+
+- [ ] 索引（`operator[]`、高级索引、`TensorKey`）
+- [ ] matmul / mm / addmm（需 cuBLAS + Eigen）
+- [ ] Half / BFloat16
+- [ ] `rand` / 随机数引擎
+- [ ] DLPack 互操作（零拷贝与 PyTorch/NumPy）
+- [ ] GoogleTest + sanitizers（`-DZT_ENABLE_SANITIZER=address`）
+- [ ] `MemoryManagerCached`（CUDA 内存池）
+- [ ] Python 绑定（pybind11，可选）
+
+---
+
+## 9. 关键设计取舍小结
+
+| 取舍 | 理由 |
+|---|---|
+| Tensor = 视图 + 共享 `Blob` | 切片/转置零拷贝；与 PyTorch/NumPy 语义一致 |
+| 无 `TensorImpl` 间接层（五元组平铺） | Open3D 已验证，代码更简；PyTorch 的 TensorImpl 主要服务 autograd/dispatcher，不需要 |
+| `&`/`&&` ref-qualifier 区分深/浅拷贝 | 让 `a=b`（视图）与 `a[i]=b`（写回）自然区分（Open3D 模式） |
+| Blob 不存 size | 兼容负 stride 指向起始前（Open3D 同款） |
+| `SmallVector<int64_t,4>` 存 shape/strides | 常见 ≤4 维，栈上存避免堆分配 |
+| strides 单位是元素数（非字节） | 便于 stride 算术，与 Open3D 一致 |
+| 设备用 if-else，dtype 用宏 | 避免引入 PyTorch dispatcher 的复杂度；Open3D 已验证够用 |
+| `ParallelFor` + `ZT_HOST_DEVICE` 宏 | 单一并行入口屏蔽 CPU/CUDA 差异，算法主体写一次 |
+| `*Impl.h` 三/四件套 | 算法主体只写一次，CPU/CUDA 共享，避免重复实现 |
+| spdlog 系统安装 + compiled | 已装 1.15.3，零引入成本；静态库编译产物小 |
+| `BUILD_CUDA_MODULE` 默认 OFF | 无 GPU 环境/CI 也能编译验证 |
+| `--Werror=cross-execution-space-call` | 强制 host/device 标注正确，CUDA 代码质量关键约束 |
+| 首期不含 matmul | 避免引入 cuBLAS/Eigen，保持零第三方依赖；matmul 模式（BLAS）与逐元素不同，留二期单独处理 |
+
+---
+
+## 10. 风险与缓解
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| NVCC 对 host/device lambda 的约束（不能是 static、不能捕获某些对象） | CUDA 算子编不过 | 严格遵循 Open3D 约定：kernel 函数非 static、用 POD `TensorRef`/`Indexer` 传参、`--expt-extended-lambda` |
+| `-Werror` 在不同编译器/版本下警告差异 | CI/local 编不过 | `cmake/ZtWarnings.cmake` 用 `COMPILE_LANG_AND_ID` generator-expression 分工具链配置；必要时局部 `-Wno-xxx` |
+| CMake 4.x 移除了若干兼容策略 | 配置失败 | 不使用已废弃的 `cmake_minimum_required < 3.5` 策略；本项目目标 3.18+ |
+| strides 元素数 vs 字节差异 | 与 PyTorch 混用时易混淆 | 文档显式说明；提供 `nbytes()`/`element_size()` 明确查询；测试覆盖 |
+| CUDA 13.2 + clang-tidy 对 `.cu` 支持 | tidy 报错 | 首期 clang-tidy 仅作用于 `.cpp/.h`，`.cu` 后期再加 |
+
+---
+
+## 11. 验收标准（Definition of Done）
+
+期 1 完成：
+- [ ] `cmake -B build && cmake --build build` 在无 CUDA 下成功，零警告。
+- [ ] `clang-format --dry-run -Werror` 全仓库通过。
+- [ ] `git-cliff --unreleased` 能输出 changelog 片段。
+
+期 4 完成（首期交付）：
+- [ ] CPU + CUDA 双后端，下列全部通过且数值与 NumPy 一致：
+      `empty/zeros/ones/full/eye/arange`、`add/sub/mul/div/neg`、`fill_/zero_/copy_`、
+      `contiguous/view/reshape/permute/transpose/slice/clone`、`sum/mean/max/min`。
+- [ ] CPU↔CUDA `to()`/`copy_()` 正确。
+- [ ] `-DBUILD_CUDA_MODULE=OFF` 与 `=ON` 均能编译。
+
+---
+
+## 附录 A：术语
+
+- **Blob**：底层内存块，Tensor 的唯一内存所有者。
+- **视图（view）**：与原 Tensor 共享 Blob 的 Tensor（如 slice/transpose/reshape 的非拷贝路径）。
+- **连续（contiguous）**：strides 满足行主序递减规则；非连续张量调用 `contiguous()` 触发真实拷贝。
+- **广播（broadcast）**：二元算子按 NumPy 规则扩展 shape。
+- **四件套**：指算子的 `Op{.h,.cpp,CPU.cpp,CUDA.cu}` 文件组织（CUDA 路径可选 +1 个共享 `Impl.h`）。
+
+## 附录 B：参考速查
+
+- PyTorch Tensor 类壳（生成）：`/home/thetu/git/pytorch/build/aten/src/ATen/core/TensorBody.h`
+- PyTorch 手写核心：`/home/thetu/git/pytorch/aten/src/ATen/core/TensorBase.h`
+- PyTorch 自由运算符：`/home/thetu/git/pytorch/aten/src/ATen/TensorOperators.h`
+- Open3D Tensor：`/home/thetu/git/Open3D/cpp/open3d/core/Tensor.{h,cpp}`
+- Open3D Blob：`/home/thetu/git/Open3D/cpp/open3d/core/Blob.h`
+- Open3D MemoryManager：`/home/thetu/git/Open3D/cpp/open3d/core/MemoryManager.{h,cpp}`
+- Open3D ParallelFor：`/home/thetu/git/Open3D/cpp/open3d/core/ParallelFor.h`
+- Open3D Dispatch：`/home/thetu/git/Open3D/cpp/open3d/core/Dispatch.h`
+- Open3D 算子范例：`/home/thetu/git/Open3D/cpp/open3d/core/kernel/BinaryEW{.h,.cpp,CPU.cpp,CUDA.cu}`
+- Open3D CUDA 工具：`/home/thetu/git/Open3D/cpp/open3d/core/CUDAUtils.h`
+- Open3D 日志封装：`/home/thetu/git/Open3D/cpp/open3d/utility/Logging.h`
+- Open3D 架构总结：`/home/thetu/git/Open3D/docs/tensor_design_summary.md`
