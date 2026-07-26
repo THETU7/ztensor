@@ -71,6 +71,7 @@ if(BUILD_CUDA_MODULE)
         core/CUDAEventPool.cu
         core/CudaMemoryPool.cu
         core/MemoryManagerCUDA.cu
+        core/TensorCUDA.cu
         kernel/FillCUDA.cu
         kernel/BinaryEWCUDA.cu
         kernel/UnaryEWCUDA.cu

@@ -282,6 +282,30 @@ public:
     static Tensor FromDLPack(const struct DLManagedTensorVersioned* dlmt);
     static Tensor FromDLPack(const struct DLManagedTensor* dlmt);  // v0 compat
 
+    // ── CUDA memory pool (DESIGN §8.5.E E-4) ──────────────────────────────
+    // Static helpers for diagnostics and lifecycle management of the four-tier
+    // CUDA cache allocator.  No-ops when BUILD_CUDA_MODULE is off.
+#ifdef BUILD_CUDA_MODULE
+    static void PrintMemoryPoolStats();
+    static void TrimMemoryPool();
+    static void ShutdownMemoryPool();
+#endif  // BUILD_CUDA_MODULE
+
+    // Per-tensor stream operations.  cudaStream_t is only visible under
+    // NVCC, so these are guarded with __CUDACC__ rather than
+    // BUILD_CUDA_MODULE (same discipline as CUDAUtils.h).
+#ifdef __CUDACC__
+    // Notify the memory pool that `*this`'s backing memory will be used on
+    // `stream` in addition to its current home stream.  Must be called
+    // before work is enqueued on that stream.
+    void record_stream(cudaStream_t stream);
+
+    // Move `*this`'s backing memory home stream to `stream`.  Future reads/
+    // writes are expected to happen there.  The old home becomes a recorded
+    // extra use.
+    void set_stream(cudaStream_t stream);
+#endif  // __CUDACC__
+
     // ── string repr ────────────────────────────────────────────────────────
     std::string string() const;
 
