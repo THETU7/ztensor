@@ -285,6 +285,14 @@ Tensor do_mm(const Tensor& A, const Tensor& B) {
     const Tensor A2 = A.to(out_dt);
     const Tensor B2 = B.to(out_dt);
     Tensor C(Tensor::ShapeVector{A2.size(0), B2.size(1)}, out_dt, A2.device());
+    // Empty contraction dim (k == 0): the GEMM is degenerate and both Eigen
+    // (CPU) and cuBLAS (CUDA) Map/arg handling on a zero-sized inner dim is
+    // ill-defined. The canonical result (per PyTorch/NumPy) is a zeros tensor
+    // of shape {m, n}, so short-circuit the kernel and fill zero.
+    if (A2.size(1) == 0) {
+        kernel::Fill(C, Scalar(static_cast<int64_t>(0)));
+        return C;
+    }
     kernel::MatMul(A2, B2, C);
     return C;
 }
@@ -319,6 +327,11 @@ Tensor do_bmm(const Tensor& A, const Tensor& B) {
     Tensor C(Tensor::ShapeVector{A3.size(0), A3.size(1), B3.size(2)},
              out_dt,
              A3.device());
+    // Empty contraction dim (k == 0): canonical zeros, see do_mm.
+    if (A3.size(2) == 0) {
+        kernel::Fill(C, Scalar(static_cast<int64_t>(0)));
+        return C;
+    }
     kernel::MatMul(A3, B3, C);
     return C;
 }
@@ -374,10 +387,15 @@ Tensor do_matmul(const Tensor& self, const Tensor& other) {
     // Reshape to 3D and run a batched GEMM.
     const Tensor A3 = Ab.reshape({batch_prod, m, kA});
     const Tensor B3 = Bb.reshape({batch_prod, kA, n});
-    Tensor C3(Tensor::ShapeVector{batch_prod, m, n},
-              matmul_out_dtype(Ab.scalar_type(), Bb.scalar_type()),
-              Ab.device());
-    kernel::MatMul(A3, B3, C3);
+    const ScalarType out_dt =
+        matmul_out_dtype(Ab.scalar_type(), Bb.scalar_type());
+    Tensor C3(Tensor::ShapeVector{batch_prod, m, n}, out_dt, Ab.device());
+    // Empty contraction dim (k == 0): canonical zeros, see do_mm.
+    if (kA == 0) {
+        kernel::Fill(C3, Scalar(static_cast<int64_t>(0)));
+    } else {
+        kernel::MatMul(A3, B3, C3);
+    }
 
     // Reshape back to broadcast batch + {m,n}.
     std::vector<int64_t> c_shape(batch.begin(), batch.end());
@@ -423,6 +441,20 @@ Tensor do_addmm(const Tensor& C,
     const Tensor B2 = B.to(out_dt);
     Tensor out(
         Tensor::ShapeVector{C2.size(0), C2.size(1)}, out_dt, C2.device());
+    // Empty contraction dim (k == 0): A@B contributes nothing, so out = beta*C.
+    // The cuBLAS/Eigen sgemm path on a zero inner dim is ill-defined, so
+    // compute the bias contribution directly and skip AddMM.
+    if (A2.size(1) == 0) {
+        const double b = beta.toDouble();
+        if (b == 0.0) {
+            kernel::Fill(out, Scalar(static_cast<int64_t>(0)));
+        } else if (b == 1.0) {
+            out.copy_(C2);
+        } else {
+            out = C2.mul(Scalar(b));
+        }
+        return out;
+    }
     kernel::AddMM(C2, A2, B2, out, beta.toDouble(), alpha.toDouble());
     return out;
 }
@@ -502,11 +534,16 @@ TensorOptions Tensor::options() const noexcept {
 
 bool Tensor::is_contiguous(MemoryFormat /*mf*/) const {
     // A tensor is row-major contiguous iff strides[i] == product(shape[i+1:]).
+    // Size-1 dims tolerate any stride; size-0 dims also tolerate any stride
+    // (they hold no elements) and — crucially — do not collapse the running
+    // stride product to zero, which would otherwise falsely mark every
+    // subsequent (non-zero) dim as non-contiguous and send reshape() into an
+    // infinite contiguous().reshape() recursion on empty tensors.
     const auto ndim = shape_.size();
     if (ndim == 0) return true;
     int64_t acc = 1;
     for (std::size_t i = ndim; i-- > 0;) {
-        if (shape_[i] == 1) continue;  // size-1 dims tolerate any stride
+        if (shape_[i] <= 1) continue;  // size-0 and size-1: any stride is fine
         if (strides_[i] != acc) return false;
         acc *= shape_[i];
     }
@@ -1362,26 +1399,38 @@ ScalarType dl_dtype_to_zt(const DLDataType& dt) {
     switch (dt.code) {
         case kDLFloat:
             switch (dt.bits) {
-                case 16: return ScalarType::Half;    // DLPack doesn't distinguish Half/BFloat16 well
-                case 32: return ScalarType::Float;
-                case 64: return ScalarType::Double;
+                case 16:
+                    return ScalarType::Half;  // DLPack doesn't distinguish
+                                              // Half/BFloat16 well
+                case 32:
+                    return ScalarType::Float;
+                case 64:
+                    return ScalarType::Double;
             }
             break;
         case kDLInt:
             switch (dt.bits) {
-                case 8:  return ScalarType::Char;
-                case 16: return ScalarType::Short;
-                case 32: return ScalarType::Int;
-                case 64: return ScalarType::Long;
+                case 8:
+                    return ScalarType::Char;
+                case 16:
+                    return ScalarType::Short;
+                case 32:
+                    return ScalarType::Int;
+                case 64:
+                    return ScalarType::Long;
             }
             break;
         case kDLUInt:
             switch (dt.bits) {
-                case 8:  return ScalarType::Byte;
+                case 8:
+                    return ScalarType::Byte;
                 // 16/32/64 unsigned not directly representable; map to signed
-                case 16: return ScalarType::Short;
-                case 32: return ScalarType::Int;
-                case 64: return ScalarType::Long;
+                case 16:
+                    return ScalarType::Short;
+                case 32:
+                    return ScalarType::Int;
+                case 64:
+                    return ScalarType::Long;
             }
             break;
         case kDLBool:
@@ -1397,27 +1446,49 @@ DLDataType zt_dtype_to_dl(ScalarType st) {
     dt.lanes = 1;
     switch (st) {
         case ScalarType::Byte:
-            dt.code = kDLUInt; dt.bits = 8; break;
+            dt.code = kDLUInt;
+            dt.bits = 8;
+            break;
         case ScalarType::Char:
-            dt.code = kDLInt; dt.bits = 8; break;
+            dt.code = kDLInt;
+            dt.bits = 8;
+            break;
         case ScalarType::Short:
-            dt.code = kDLInt; dt.bits = 16; break;
+            dt.code = kDLInt;
+            dt.bits = 16;
+            break;
         case ScalarType::Int:
-            dt.code = kDLInt; dt.bits = 32; break;
+            dt.code = kDLInt;
+            dt.bits = 32;
+            break;
         case ScalarType::Long:
-            dt.code = kDLInt; dt.bits = 64; break;
+            dt.code = kDLInt;
+            dt.bits = 64;
+            break;
         case ScalarType::Half:
-            dt.code = kDLFloat; dt.bits = 16; break;
+            dt.code = kDLFloat;
+            dt.bits = 16;
+            break;
         case ScalarType::BFloat16:
-            dt.code = kDLFloat; dt.bits = 16; break;
+            dt.code = kDLFloat;
+            dt.bits = 16;
+            break;
         case ScalarType::Float:
-            dt.code = kDLFloat; dt.bits = 32; break;
+            dt.code = kDLFloat;
+            dt.bits = 32;
+            break;
         case ScalarType::Double:
-            dt.code = kDLFloat; dt.bits = 64; break;
+            dt.code = kDLFloat;
+            dt.bits = 64;
+            break;
         case ScalarType::Bool:
-            dt.code = kDLBool; dt.bits = 8; break;
+            dt.code = kDLBool;
+            dt.bits = 8;
+            break;
         default:
-            dt.code = kDLFloat; dt.bits = 32; break;
+            dt.code = kDLFloat;
+            dt.bits = 32;
+            break;
     }
     return dt;
 }
@@ -1462,8 +1533,7 @@ DLManagedTensorVersioned* Tensor::ToDLPack() const {
     dlmt->dl_tensor.ndim = static_cast<int32_t>(ndim);
     dlmt->dl_tensor.dtype = zt_dtype_to_dl(dtype_);
     dlmt->dl_tensor.device = zt_device_to_dl(device());
-    dlmt->dl_tensor.data =
-        static_cast<char*>(data_ptr_);
+    dlmt->dl_tensor.data = static_cast<char*>(data_ptr_);
     dlmt->dl_tensor.byte_offset = 0;
 
     // Allocate shape array (managed by dlmt, freed by deleter).
@@ -1499,7 +1569,8 @@ Tensor Tensor::FromDLPack(const DLManagedTensorVersioned* dlmt) {
     const int64_t ndim = static_cast<int64_t>(dlt.ndim);
     ZT_CHECK(ndim >= 0 && ndim <= core::MAX_DIMS,
              "FromDLPack: ndim {} exceeds MAX_DIMS ({})",
-             ndim, core::MAX_DIMS);
+             ndim,
+             core::MAX_DIMS);
 
     ScalarType st = dl_dtype_to_zt(dlt.dtype);
     ZT_CHECK(st != ScalarType::Undefined,
@@ -1537,7 +1608,8 @@ Tensor Tensor::FromDLPack(const DLManagedTensorVersioned* dlmt) {
     auto* dlmt_copy = dlmt;
     auto blob_deleter = [dlmt_copy](void*) {
         if (dlmt_copy->deleter != nullptr) {
-            dlmt_copy->deleter(const_cast<DLManagedTensorVersioned*>(dlmt_copy));
+            dlmt_copy->deleter(
+                const_cast<DLManagedTensorVersioned*>(dlmt_copy));
         }
     };
 
@@ -1577,16 +1649,14 @@ Tensor Tensor::FromDLPack(const DLManagedTensor* dlmt) {
 
     auto blob_deleter = [ctx](void*) {
         if (ctx->original->deleter != nullptr) {
-            ctx->original->deleter(
-                const_cast<DLManagedTensor*>(ctx->original));
+            ctx->original->deleter(const_cast<DLManagedTensor*>(ctx->original));
         }
         delete ctx;
     };
 
     // Copy data from v0 struct.
     ScalarType st = dl_dtype_to_zt(dlmt->dl_tensor.dtype);
-    ZT_CHECK(st != ScalarType::Undefined,
-             "FromDLPack(v0): unsupported dtype");
+    ZT_CHECK(st != ScalarType::Undefined, "FromDLPack(v0): unsupported dtype");
 
     Device dev = dl_device_to_zt(dlmt->dl_tensor.device);
     int64_t ndim = dlmt->dl_tensor.ndim;
@@ -1601,15 +1671,15 @@ Tensor Tensor::FromDLPack(const DLManagedTensor* dlmt) {
     }
     if (dlmt->dl_tensor.strides != nullptr) {
         for (int64_t i = 0; i < ndim; ++i) {
-            strides[i] = dlmt->dl_tensor.strides[i] /
-                         static_cast<int64_t>(esize);
+            strides[i] =
+                dlmt->dl_tensor.strides[i] / static_cast<int64_t>(esize);
         }
     } else {
         strides = contiguous_strides(shape);
     }
 
-    void* data = static_cast<char*>(dlmt->dl_tensor.data) +
-                 dlmt->dl_tensor.byte_offset;
+    void* data =
+        static_cast<char*>(dlmt->dl_tensor.data) + dlmt->dl_tensor.byte_offset;
     auto blob = std::make_shared<Blob>(dev, data, blob_deleter);
     return Tensor(shape, strides, data, st, blob);
 }
