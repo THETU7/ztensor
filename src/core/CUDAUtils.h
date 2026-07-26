@@ -42,6 +42,8 @@
 
 #include <cstddef>
 
+#include "core/CUDAStreamContext.h"
+
 // Translate a returned cudaError_t into a std::runtime_error with source
 // provenance. Use for APIs that return cudaError_t.
 #define ZT_CUDA_CHECK(call)                                                   \
@@ -108,17 +110,15 @@ void AssertCUDADeviceAvailable(int device_id);
 // The CUDA current device (cudaGetDevice). Defined in CUDAUtils.cu.
 int GetDevice();
 
-// Per-thread active stream. Defaults to the legacy default stream (0); the
-// CUDA path passes this to every async API and kernel launch.
-//
-// Inline: the legacy default stream (0) needs no CUDA call to obtain, and
-// every TU that queries it must agree on the same instance.
+// The legacy default stream (always 0). Retained for code that must
+// explicitly pin to stream 0 regardless of the thread-local stream.
 inline cudaStream_t GetDefaultStream() { return static_cast<cudaStream_t>(0); }
 
-// The active stream for the calling thread. ztensor uses only the default
-// stream for now; GetStream() returns the default stream so future stream
-// support is a localized change.
-inline cudaStream_t GetStream() { return GetDefaultStream(); }
+// The active stream for the calling thread. Returns the thread-local stream
+// set via SetCurrentStream() / CUDAStreamGuard, defaulting to the legacy
+// default stream (0). Inline so existing call sites need no changes — they
+// automatically benefit from per-thread stream support.
+inline cudaStream_t GetStream() { return GetCurrentStream(); }
 
 }  // namespace cuda
 

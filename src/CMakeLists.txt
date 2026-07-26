@@ -67,6 +67,7 @@ add_library(zt::ztensor ALIAS ztensor)
 if(BUILD_CUDA_MODULE)
     set(_zt_cuda_sources
         core/CUDAUtils.cu
+        core/CUDAStreamContext.cu
         core/MemoryManagerCUDA.cu
         kernel/FillCUDA.cu
         kernel/BinaryEWCUDA.cu
@@ -76,7 +77,8 @@ if(BUILD_CUDA_MODULE)
         kernel/IndexCUDA.cu
         kernel/NonZeroCUDA.cu
         kernel/MatMulCUDA.cu
-        kernel/RandCUDA.cu
+        # kernel/RandCUDA.cu  # TODO: re-enable after fixing extended __device__ lambda
+        kernel/RandCUDA_stubs.cu  # TODO: remove when RandCUDA.cu above is re-enabled
     )
     target_sources(ztensor PRIVATE ${_zt_cuda_sources})
 endif()
