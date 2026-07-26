@@ -14,6 +14,7 @@ set(_zt_public_headers
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/SmallVector.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Blob.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Tensor.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorKey.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorFactories.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/utility/Log.h
 )
@@ -26,8 +27,10 @@ set(_zt_sources
     core/Blob.cpp
     core/MemoryManager.cpp
     core/Tensor.cpp
+    core/TensorKey.cpp
     core/Indexer.cpp
     core/ParallelFor.cpp
+    core/AdvancedIndexing.cpp
     kernel/Fill.cpp
     kernel/FillCPU.cpp
     kernel/BinaryEW.cpp
@@ -38,6 +41,10 @@ set(_zt_sources
     kernel/CopyCPU.cpp
     kernel/Reduction.cpp
     kernel/ReductionCPU.cpp
+    kernel/Index.cpp
+    kernel/IndexCPU.cpp
+    kernel/NonZero.cpp
+    kernel/NonZeroCPU.cpp
     factory/TensorFactories.cpp
     utility/Log.cpp
 )
@@ -56,6 +63,8 @@ if(BUILD_CUDA_MODULE)
         kernel/UnaryEWCUDA.cu
         kernel/CopyCUDA.cu
         kernel/ReductionCUDA.cu
+        kernel/IndexCUDA.cu
+        kernel/NonZeroCUDA.cu
     )
     target_sources(ztensor PRIVATE ${_zt_cuda_sources})
 endif()

@@ -16,6 +16,7 @@
 #include "ztensor/zt/SmallVector.h"
 #include "ztensor/zt/Tensor.h"
 #include "ztensor/zt/TensorFactories.h"
+#include "ztensor/zt/TensorKey.h"
 #include "ztensor/zt/TensorOptions.h"
 #include "ztensor/zt/utility/Log.h"
 
@@ -545,6 +546,246 @@ TEST(Acceptance, Phase3OnesAddOnesSum) {
 }
 
 // ===========================================================================
+// Phase-5: indexing (basic int/slice views + advanced tensor/bool gather).
+//
+// Acceptance (DESIGN.md §8 期5 索引): operator[] / index() / index_put_ over
+// integer, slice, int64-tensor, and boolean-mask keys; basic indexing is a
+// zero-copy view, advanced indexing is a gather/scatter. Numerically equal to
+// NumPy.
+// ===========================================================================
+
+class IndexTest : public ::testing::Test {
+protected:
+    // a = [[0,1,2],[3,4,5]] (int).
+    zt::Tensor a =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+};
+
+// ── basic indexing: integer (drops the axis) ──────────────────────────────
+TEST_F(IndexTest, IntegerBasic) {
+    {
+        auto r = a[1];  // row 1 -> [3,4,5]
+        EXPECT_EQ(r.dim(), 1);
+        EXPECT_EQ(r.size(0), 3);
+        const auto* p = r.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 3);
+        EXPECT_EQ(p[1], 4);
+        EXPECT_EQ(p[2], 5);
+    }
+    {
+        // Negative integer.
+        auto r = a[-1];
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+    }
+    {
+        // Index on axis 1 via a two-key expression: a[1][2] -> 5.
+        auto r = a.index({zt::Index(1), zt::Index(2)});
+        EXPECT_EQ(r.dim(), 0);
+        EXPECT_EQ(r.item<int32_t>(), 5);
+    }
+}
+
+// ── basic indexing: slice (keeps the axis, zero-copy view) ────────────────
+TEST_F(IndexTest, SliceBasic) {
+    {
+        auto r = a.index({zt::Slice(0, 2)});  // both rows
+        EXPECT_EQ(r.dim(), 2);
+        const auto* p = r.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 0);
+        EXPECT_EQ(p[5], 5);
+    }
+    {
+        // Column slice: a[:, 1:3] -> [[1,2],[4,5]]. Non-contiguous view; read
+        // via .contiguous() to compare against the expected row-major layout.
+        auto r = a.index({zt::Slice(zt::None, zt::None), zt::Slice(1, 3)});
+        EXPECT_EQ(r.size(0), 2);
+        EXPECT_EQ(r.size(1), 2);
+        EXPECT_FALSE(r.is_contiguous());
+        auto c = r.contiguous();
+        const auto* p = c.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 1);
+        EXPECT_EQ(p[1], 2);
+        EXPECT_EQ(p[2], 4);
+        EXPECT_EQ(p[3], 5);
+    }
+    {
+        // Step slice on a 1-D source: [0,1,2,3,4][1:None:2] -> [1,3]. Strided
+        // view (stride 2); read via .contiguous() for row-major comparison.
+        auto v = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kInt));
+        auto r = v.index({zt::Slice(1, zt::None, 2)});
+        EXPECT_EQ(r.dim(), 1);
+        EXPECT_EQ(r.size(0), 2);
+        EXPECT_EQ(r.stride(0), 2);
+        auto c = r.contiguous();
+        EXPECT_EQ(c.data_ptr<int32_t>()[0], 1);
+        EXPECT_EQ(c.data_ptr<int32_t>()[1], 3);
+    }
+}
+
+// ── basic indexing: mixed int + slice ────────────────────────────────────
+TEST_F(IndexTest, MixedIntSlice) {
+    // a[1, 0:2] -> [3,4].
+    auto r = a.index({zt::Index(1), zt::Slice(0, 2)});
+    EXPECT_EQ(r.dim(), 1);
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+    EXPECT_EQ(r.data_ptr<int32_t>()[1], 4);
+}
+
+// ── basic indexing is a zero-copy view (mutates storage) ─────────────────
+TEST_F(IndexTest, BasicIsAView) {
+    // col 0: a[:, 0:1] — strided view; write both rows via the view's strides.
+    auto v = a.index({zt::Slice(zt::None, zt::None), zt::Slice(0, 1)});
+    const int64_t s0 = v.stride(0);
+    v.data_ptr<int32_t>()[0 * s0] = 99;       // a[0,0]
+    v.data_ptr<int32_t>()[1 * s0] = 99;       // a[1,0]
+    EXPECT_EQ(a.data_ptr<int32_t>()[0], 99);  // a[0,0]
+    EXPECT_EQ(a.data_ptr<int32_t>()[3], 99);  // a[1,0]
+}
+
+// ── advanced indexing: int64 tensor (gather, materialized copy) ──────────
+TEST_F(IndexTest, AdvancedInt64Tensor) {
+    // a[[1,0,1]] -> rows [1,0,1] -> [[3,4,5],[0,1,2],[3,4,5]].
+    std::vector<int64_t> vals{1, 0, 1};
+    auto idx = zt::from_blob(vals.data(), {3}, zt::dtype(zt::kLong));
+    auto r = a.index({zt::TensorKey::Tensor(idx)});
+    EXPECT_EQ(r.dim(), 2);
+    EXPECT_EQ(r.size(0), 3);
+    EXPECT_EQ(r.size(1), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 3);
+    EXPECT_EQ(p[1], 4);
+    EXPECT_EQ(p[2], 5);
+    EXPECT_EQ(p[3], 0);
+    EXPECT_EQ(p[4], 1);
+    EXPECT_EQ(p[5], 2);
+    EXPECT_EQ(p[6], 3);
+    EXPECT_EQ(p[8], 5);
+    // The result is a copy, not a view.
+    EXPECT_NE(r.data_ptr<int32_t>(), a.data_ptr<int32_t>());
+}
+
+// ── advanced indexing: mixed with a slice (split case) ───────────────────
+TEST_F(IndexTest, AdvancedMixedWithSlice) {
+    // a[[0,1], 0:2] -> [[0,1],[3,4]]. Indexed dim (0) before slice dim (1):
+    // NOT the NumPy "split" case; result shape {2,2}.
+    std::vector<int64_t> vals{0, 1};
+    auto idx = zt::from_blob(vals.data(), {2}, zt::dtype(zt::kLong));
+    auto r = a.index({zt::TensorKey::Tensor(idx), zt::Slice(0, 2)});
+    EXPECT_EQ(r.dim(), 2);
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.size(1), 2);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 1);
+    EXPECT_EQ(p[2], 3);
+    EXPECT_EQ(p[3], 4);
+}
+
+// ── advanced indexing: two tensor keys broadcast (vector outer product) ──
+TEST_F(IndexTest, AdvancedBroadcastTwoTensors) {
+    // m = [[0,1,2],[3,4,5],[6,7,8]]
+    auto m = zt::arange(0.0, 9.0, 1.0, zt::dtype(zt::kInt)).reshape({3, 3});
+    // rows [0,1] column-vector {2,1}, cols [0,1,2] row-vector {3}.
+    std::vector<int64_t> rows{0, 1};
+    std::vector<int64_t> cols{0, 1, 2};
+    auto ridx = zt::from_blob(rows.data(), {2, 1}, zt::dtype(zt::kLong));
+    auto cidx = zt::from_blob(cols.data(), {1, 3}, zt::dtype(zt::kLong));
+    auto r =
+        m.index({zt::TensorKey::Tensor(ridx), zt::TensorKey::Tensor(cidx)});
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.size(1), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    // [[m[0,0],m[0,1],m[0,2]],[m[1,0],m[1,1],m[1,2]]] = [[0,1,2],[3,4,5]]
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[2], 2);
+    EXPECT_EQ(p[3], 3);
+    EXPECT_EQ(p[5], 5);
+}
+
+// ── boolean mask indexing (1-D and N-D) ──────────────────────────────────
+TEST_F(IndexTest, BooleanMask) {
+    {
+        // 1-D mask: v[v>2].
+        auto v = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt));  // [0..5]
+        auto mask = v > 2;  // [F,F,F,T,T,T]
+        auto r = v.index({zt::TensorKey::Tensor(mask)});
+        EXPECT_EQ(r.dim(), 1);
+        EXPECT_EQ(r.numel(), 3);
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+        EXPECT_EQ(r.data_ptr<int32_t>()[1], 4);
+        EXPECT_EQ(r.data_ptr<int32_t>()[2], 5);
+    }
+    {
+        // N-D mask: a[a>=4] -> flat [4,5].
+        auto mask = a >= 4;
+        auto r = a.index({zt::TensorKey::Tensor(mask)});
+        EXPECT_EQ(r.dim(), 1);
+        EXPECT_EQ(r.numel(), 2);
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 4);
+        EXPECT_EQ(r.data_ptr<int32_t>()[1], 5);
+    }
+}
+
+// ── index_put_: scalar + tensor value, basic + advanced ──────────────────
+TEST_F(IndexTest, PutScalarBasic) {
+    auto b = zt::zeros({4}, zt::dtype(zt::kInt));
+    b.index_put_({zt::Index(2)}, zt::Scalar(7));
+    EXPECT_EQ(b.data_ptr<int32_t>()[2], 7);
+    EXPECT_EQ(b.data_ptr<int32_t>()[0], 0);
+    b.index_put_({zt::Slice(0, 2)}, zt::Scalar(9));
+    EXPECT_EQ(b.data_ptr<int32_t>()[0], 9);
+    EXPECT_EQ(b.data_ptr<int32_t>()[1], 9);
+    EXPECT_EQ(b.data_ptr<int32_t>()[2], 7);
+    EXPECT_EQ(b.data_ptr<int32_t>()[3], 0);
+}
+
+TEST_F(IndexTest, PutTensorAdvanced) {
+    auto b = zt::zeros({4}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 2};
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    auto vals = zt::full({2}, zt::Scalar(9), zt::dtype(zt::kInt));
+    b.index_put_({zt::TensorKey::Tensor(idx)}, vals);
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 9);
+    EXPECT_EQ(p[2], 9);
+    EXPECT_EQ(p[1], 0);
+    EXPECT_EQ(p[3], 0);
+}
+
+TEST_F(IndexTest, PutBoolMask) {
+    auto b = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt));
+    auto mask = b > 3;
+    b.index_put_({zt::TensorKey::Tensor(mask)}, zt::Scalar(0));
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 1);
+    EXPECT_EQ(p[2], 2);
+    EXPECT_EQ(p[3], 3);
+    EXPECT_EQ(p[4], 0);
+    EXPECT_EQ(p[5], 0);
+}
+
+// ── operator[] with each single-key shape ────────────────────────────────
+TEST_F(IndexTest, OperatorBracketVariants) {
+    {
+        auto r = a[1];
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+    }
+    {
+        auto r = a[zt::SliceSpec{0, 2, 1}];
+        EXPECT_EQ(r.dim(), 2);
+    }
+    {
+        std::vector<int64_t> vals{0};
+        auto idx = zt::from_blob(vals.data(), {1}, zt::dtype(zt::kLong));
+        auto r = a[idx];
+        EXPECT_EQ(r.size(0), 1);
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 0);
+    }
+}
+
+// ===========================================================================
 // Phase-4: CUDA backend (only compiled under BUILD_CUDA_MODULE).
 //
 // Acceptance (DESIGN.md §11): CPU + CUDA dual-backend, all of
@@ -791,5 +1032,108 @@ TEST(CudaAcceptance, Phase4OnesAddOnesSum) {
     ASSERT_TRUE(total.is_cuda());
     EXPECT_EQ(total.dim(), 0);
     EXPECT_EQ(total.cpu().item<float>(), 32.0f);
+}
+
+// ===========================================================================
+// Phase-5: CUDA indexing. Mirrors IndexTest.* but moves inputs onto cuda:0
+// and .cpu()s results before data_ptr reads (device pointers aren't host-
+// dereferenceable).
+// ===========================================================================
+TEST(CudaIndex, BasicIntSlice) {
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    {
+        auto r = a[1].cpu();  // row 1 -> [3,4,5]
+        EXPECT_EQ(r.dim(), 1);
+        const auto* p = r.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 3);
+        EXPECT_EQ(p[2], 5);
+    }
+    {
+        auto r = a[-1].cpu();
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+    }
+    {
+        // a[1, 0:2] -> [3,4] (strided view; read via contiguous()).
+        auto r = a.index({zt::Index(1), zt::Slice(0, 2)}).contiguous().cpu();
+        EXPECT_EQ(r.size(0), 2);
+        EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+        EXPECT_EQ(r.data_ptr<int32_t>()[1], 4);
+    }
+}
+
+TEST(CudaIndex, AdvancedInt64Tensor) {
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    std::vector<int64_t> vals{1, 0, 1};
+    auto idx = zt::from_blob(vals.data(), {3}, zt::dtype(zt::kLong)).cuda();
+    auto r = a.index({zt::TensorKey::Tensor(idx)}).cpu();
+    EXPECT_EQ(r.size(0), 3);
+    EXPECT_EQ(r.size(1), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 3);
+    EXPECT_EQ(p[5], 2);
+}
+
+TEST(CudaIndex, AdvancedBroadcastTwoTensors) {
+    auto m = zt::arange(0.0, 9.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({3, 3})
+                 .to(zt::Device("cuda:0"));
+    std::vector<int64_t> rows{0, 1};
+    std::vector<int64_t> cols{0, 1, 2};
+    auto ridx = zt::from_blob(rows.data(), {2, 1}, zt::dtype(zt::kLong)).cuda();
+    auto cidx = zt::from_blob(cols.data(), {1, 3}, zt::dtype(zt::kLong)).cuda();
+    auto r = m.index({zt::TensorKey::Tensor(ridx), zt::TensorKey::Tensor(cidx)})
+                 .cpu();
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.size(1), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[2], 2);
+    EXPECT_EQ(p[3], 3);
+    EXPECT_EQ(p[5], 5);
+}
+
+TEST(CudaIndex, BooleanMask) {
+    auto v = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .to(zt::Device("cuda:0"));  // [0..5]
+    auto mask = (v > 2).cpu();               // build mask on host-equivalent
+    auto mask_d = mask.to(zt::Device("cuda:0"));
+    auto r = v.index({zt::TensorKey::Tensor(mask_d)}).cpu();
+    EXPECT_EQ(r.numel(), 3);
+    EXPECT_EQ(r.data_ptr<int32_t>()[0], 3);
+    EXPECT_EQ(r.data_ptr<int32_t>()[1], 4);
+    EXPECT_EQ(r.data_ptr<int32_t>()[2], 5);
+}
+
+TEST(CudaIndex, PutTensorAdvanced) {
+    auto b = zt::zeros({4}, zt::dtype(zt::kInt)).to(zt::Device("cuda:0"));
+    std::vector<int64_t> sel{0, 2};
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong)).cuda();
+    auto vals = zt::full({2}, zt::Scalar(9), zt::dtype(zt::kInt))
+                    .to(zt::Device("cuda:0"));
+    b.index_put_({zt::TensorKey::Tensor(idx)}, vals);
+    auto h = b.cpu();
+    const auto* p = h.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 9);
+    EXPECT_EQ(p[2], 9);
+    EXPECT_EQ(p[1], 0);
+    EXPECT_EQ(p[3], 0);
+}
+
+TEST(CudaIndex, PutBoolMask) {
+    auto b =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).to(zt::Device("cuda:0"));
+    auto mask = (b > 3).cpu();
+    auto mask_d = mask.to(zt::Device("cuda:0"));
+    b.index_put_({zt::TensorKey::Tensor(mask_d)}, zt::Scalar(0));
+    auto h = b.cpu();
+    const auto* p = h.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[3], 3);
+    EXPECT_EQ(p[4], 0);
+    EXPECT_EQ(p[5], 0);
 }
 #endif  // BUILD_CUDA_MODULE

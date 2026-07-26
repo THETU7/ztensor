@@ -22,7 +22,7 @@ architecture, API contracts, and the phase plan. If implementation and
 DESIGN.md ever conflict, DESIGN.md wins (update it deliberately if a decision
 changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 
-## Current status (phase 4 complete)
+## Current status (phase 5: indexing done)
 
 | Phase | Status | Delivers |
 |---|---|---|
@@ -30,10 +30,10 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
-| 5. Polish | next | indexing, matmul (cuBLAS/Eigen), Half/BFloat16, DLPack, sanitizers (GoogleTest landed early — see `tests/`) |
+| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); **still open**: matmul, Half/BFloat16, rand, DLPack, MemoryManagerCached, Python bindings |
 
-Check the phase-4 acceptance criteria in DESIGN.md §8/§11 before treating
-anything as done.
+Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
+treating anything as done.
 
 ## Build
 
@@ -105,14 +105,15 @@ env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target cover
 ## Code layout
 
 ```
-include/ztensor/zt/   public headers (Tensor.h, Blob.h, TensorFactories.h, ...)
+include/ztensor/zt/   public headers (Tensor.h, TensorKey.h, Blob.h, TensorFactories.h, ...)
 src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal header)
 src/core/CUDAUtils.{h,cu}   ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4)
 src/core/MemoryManagerCUDA.cu  cudaMalloc/cudaFree/cudaMemcpyAsync (phase 4)
 src/core/ParallelFor.h     ParallelFor template + ElementWiseKernel_/ParallelForCUDA_ (CUDA path under __CUDACC__)
+src/core/AdvancedIndexing.{h,cpp}  AdvancedIndexPreprocessor + AdvancedIndexer (phase 5 indexing)
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
 src/utility/          Log.cpp (spdlog facade)
-src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction
+src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero (phase 5)
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
 cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report
 tests/sanity_test.cpp   GoogleTest cases (gtest linked via find_package, system install)
@@ -255,6 +256,26 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   so `cuda()` (index -1) and `to(Device("cuda:0"))` (index 0) interoperate in
   binary ops. The allocator's `CUDAScopedDevice`/`AssertCUDADeviceAvailable`
   resolve -1 to the concrete current device before any `cudaSetDevice` call.
+- **Indexing (`index_put_`/`IndexSet`) is non-atomic**: a write with duplicate
+  indices (e.g. `t.index_put_({TensorKey::Tensor(idx)}, v)` where `idx` repeats
+  a row) gives last-writer-wins, matching PyTorch `index_put_` (no accumulate).
+  Use an explicit reduction (e.g. a future `index_add_`) for atomic semantics.
+  This applies to both the CPU and CUDA backends — the gather/scatter kernel is
+  the same `AdvancedIndexer` with mode-conditional pointer arithmetic.
+- **`t[i] = v` only does the right thing for basic indexing**: `operator[]`
+  returns a Tensor; for int/slice keys that Tensor is a view sharing `*this`'s
+  blob, so the existing rvalue `operator=` deep-copies `v` back into the right
+  storage. For advanced (Tensor-key) or bool-mask keys the result is a
+  materialized gather (its own blob), so `t[idx] = v` writes the temporary,
+  not `t`. Use `t.index_put_({TensorKey::Tensor(idx)}, v)` for those.
+- **`TensorKey`'s Tensor alternative breaks the `TensorKey.h` ↔ `Tensor.h`
+  cycle via `shared_ptr<Tensor>`**: `TensorKey.h` only forward-declares
+  `Tensor`; the Tensor-holding constructor and `GetTensor()` are out-of-line in
+  `TensorKey.cpp` (which includes `Tensor.h`). `Tensor.h` includes
+  `TensorKey.h` (it needs the complete type for `std::vector<TensorKey>`
+  members). Do not move the Tensor alternative to hold a `Tensor` by value in
+  the variant — that would require `TensorKey.h` to include `Tensor.h`,
+  creating a hard cycle.
 
 ## Testing
 

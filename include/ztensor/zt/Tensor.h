@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "ztensor/zt/ArrayRef.h"
 #include "ztensor/zt/Blob.h"
@@ -28,6 +29,7 @@
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
 #include "ztensor/zt/SmallVector.h"
+#include "ztensor/zt/TensorKey.h"
 #include "ztensor/zt/TensorOptions.h"
 #include "ztensor/zt/utility/Log.h"
 
@@ -80,6 +82,11 @@ public:
         return zt::elementSize(dtype_);
     }
     int64_t ItemRefOffset() const;  // byte offset of data_ptr_ into the blob
+
+    // The Blob backing this view (shared with all views of the same storage).
+    // Exposed so internal ops that build a new strided view of the SAME blob
+    // (e.g. advanced-indexing restrihe) can do so outside Tensor.cpp.
+    std::shared_ptr<Blob> GetBlob() const noexcept { return blob_; }
 
     ScalarType scalar_type() const noexcept { return dtype_; }
     const Device& device() const noexcept;
@@ -203,6 +210,24 @@ public:
     Tensor le(Scalar other) const;
     Tensor gt(Scalar other) const;
     Tensor ge(Scalar other) const;
+
+    // ── indexing ───────────────────────────────────────────────────────────
+    // Read: `t.index({Index(1), Slice(0,3), Tensor(idx)})`. With no Tensor
+    // keys present the result is a zero-copy view (basic indexing: int +
+    // slice); with any Tensor key it is a materialized gather (advanced
+    // indexing). Boolean Tensor keys are masks, expanded to int64 internally.
+    Tensor index(const std::vector<TensorKey>& keys) const;
+
+    // Write: in-place scatter of `value` into the indexed locations.
+    // `value` broadcasts to the indexed result shape. Non-atomic — duplicate
+    // indices give last-writer-wins (matches PyTorch `index_put_`).
+    Tensor& index_put_(const std::vector<TensorKey>& keys, const Tensor& value);
+    Tensor& index_put_(const std::vector<TensorKey>& keys, Scalar value);
+
+    // Single-key convenience overloads (each forwards to index()).
+    Tensor operator[](int64_t i) const;
+    Tensor operator[](const SliceSpec& s) const;
+    Tensor operator[](const Tensor& idx) const;
 
     // ── reductions ─────────────────────────────────────────────────────────
     // Full reduction (all axes) collapses to a 0-d scalar; the `dims` overloads

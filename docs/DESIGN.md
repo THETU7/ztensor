@@ -722,7 +722,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 ### 期 5：完善（可选 / 后续）
 
-- [ ] 索引（`operator[]`、高级索引、`TensorKey`）
+- [x] 索引（`operator[]`、高级索引、`TensorKey`）
 - [ ] matmul / mm / addmm（需 cuBLAS + Eigen）
 - [ ] Half / BFloat16（`ScalarType::Half` 已在枚举里占位，但无对应 C++ 类型实现）
 - [ ] `rand` / 随机数引擎
@@ -730,6 +730,16 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
 - [ ] `MemoryManagerCached`（CUDA 内存池）
 - [ ] Python 绑定（pybind11，可选）
+
+**索引子项实现说明（相对 Open3D 的偏差）**：
+- **TensorKey 用 `std::variant`**（int64 / `SliceSpec` / `shared_ptr<Tensor>`）而非 Open3D 的 pimpl-with-virtual（无 vtable、无堆分配的 `shared_ptr<Impl>`）。Tensor 替代项通过 `shared_ptr<Tensor>` 持有，从而打破 `TensorKey.h` ↔ `Tensor.h` 的头文件循环（前者只前向声明 `Tensor`，构造/访问器实现在 `TensorKey.cpp`）。
+- **`None` 是隐式可转 `std::optional<int64_t>` 的 `NoneTag`**，让 `Slice(None, 3)` 读起来自然；不引入独立 `Optional.h`。
+- **基础索引（int+slice）走纯视图路径**（`Tensor::index` 内部新增 `IndexExtract(dim,idx)`，复用 `Tensor::slice`），零拷贝；**高级索引（含 Tensor 键）走 Open3D 两步法**（先全切片预处理得视图，再 `kernel::IndexGet/Set` gather/scatter）。
+- **布尔掩码经 `kernel::NonZero` 转 int64** 后进入高级路径（CPU 两遍扫描；CUDA 用 `atomicAdd` 计数 + 写位，未用 CUB prefix-sum，留作优化）。
+- **`AdvancedIndexer` 用 mode 条件指针算术统一 gather(GET)/scatter(SET)**（Open3D 同款设计），`GetInputPtr/GetOutputPtr/GetIndexedOffset` 标 `ZT_HOST_DEVICE` 且 inline 在头里，CPU `ParallelFor` 与 CUDA `ElementWiseKernel_` 共用同一 indexer。
+- **`IndexSet` 非 atomic**：重复索引 → last-writer-wins（匹配 PyTorch `index_put_`）；`index_add_` 留后续。
+- **`t[i] = v` 仅对基础索引正确**（视图同 blob，经 rvalue `operator=` 深拷贝回写）；高级索引/bool 掩码须显式用 `index_put_`。
+- **非目标**：`Ellipsis`/`NewAxis`/`None`（独立键）、公共 `nonzero()`、`scatter_`/`gather_`、`index_fill_` —— 留后续。
 
 ---
 
@@ -779,6 +789,11 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
       （`tests/sanity_test.cpp` 的 `CudaBackend.*` 与 `CudaAcceptance.*` 共 12 项；ON 构建下 41/41、OFF 构建下 29/29 全绿。）
 - [x] CPU↔CUDA `to()`/`copy_()` 正确（含 dtype cast + 跨设备 staging）。
 - [x] `-DBUILD_CUDA_MODULE=OFF` 与 `=ON` 均能编译（clang CXX + g++-15 nvcc 主机编译器）。
+
+期 5 索引完成：
+- [x] `operator[](int64_t|SliceSpec|Tensor)`、`index({TensorKey...})`、`index_put_({TensorKey...}, Tensor|Scalar)` 在 CPU + CUDA 双后端正确，数值与 NumPy 一致。覆盖基础索引（int/slice，零拷贝视图）、高级索引（int64 张量 + 广播 + 与 slice 混合）、布尔掩码（经 NonZero 转 int64）。
+- [x] `tests/sanity_test.cpp` 的 `IndexTest.*`（CPU，12 项）与 `CudaIndex.*`（CUDA，6 项）全绿；ON 构建下 59/59、OFF 构建下 41/41、GCC 构建下 41/41 全绿。
+- [x] `clang-format --dry-run -Werror` 通过。
 
 ---
 

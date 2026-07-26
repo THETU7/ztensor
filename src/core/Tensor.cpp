@@ -20,11 +20,14 @@
 #include "ztensor/zt/TensorFactories.h"
 #include "ztensor/zt/utility/Log.h"
 
+#include "core/AdvancedIndexing.h"
 #include "core/MemoryManager.h"
 #include "core/ShapeUtil.h"
 #include "kernel/BinaryEW.h"
 #include "kernel/Copy.h"
 #include "kernel/Fill.h"
+#include "kernel/Index.h"
+#include "kernel/NonZero.h"
 #include "kernel/Reduction.h"
 #include "kernel/UnaryEW.h"
 
@@ -819,6 +822,275 @@ Tensor Tensor::max(IntArrayRef dims, bool keepdim) const {
 Tensor Tensor::min(IntArrayRef dims, bool keepdim) const {
     return do_reduction(
         *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Min);
+}
+
+// ---------------------------------------------------------------------------
+// indexing
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Build a new Tensor view that drops `dim`, with data_ptr advanced by idx along
+// it. This is the primitive behind integer-indexing: t[i] removes axis 0.
+// (Open3D names this IndexExtract.)
+Tensor index_extract(const Tensor& t, int64_t dim, int64_t idx) {
+    const int64_t ndim = t.dim();
+    dim = wrap_dim(dim, ndim);
+    const int64_t len = t.size(dim);
+    int64_t wrapped = idx;
+    if (wrapped < 0) wrapped += len;
+    ZT_CHECK(wrapped >= 0 && wrapped < len,
+             "index: integer {} out of range for dim {} (size {})",
+             idx,
+             dim,
+             len);
+    Tensor::ShapeVector ns, nst;
+    for (int64_t d = 0; d < ndim; ++d) {
+        if (d == dim) continue;
+        ns.push_back(t.sizes()[static_cast<std::size_t>(d)]);
+        nst.push_back(t.strides()[static_cast<std::size_t>(d)]);
+    }
+    auto* base = const_cast<std::uint8_t*>(
+                     static_cast<const std::uint8_t*>(t.data_ptr())) +
+                 wrapped * t.stride(dim) * t.element_size();
+    return Tensor(ns, nst, base, t.scalar_type(), t.GetBlob());
+}
+
+// A 0-d int64 scalar tensor on `device`; the "this dim is a full slice"
+// sentinel consumed by the advanced-indexing preprocessor.
+Tensor slice_sentinel(const Device& device) {
+    Tensor s(Tensor::ShapeVector{}, ScalarType::Long, device);
+    return s;  // value irrelevant; only its 0-d shape matters.
+}
+
+// Expand a bool Tensor key into the per-dim int64 index tensors via NonZero,
+// matching the dims the key occupies (starting at `dim_offset`). Returns the
+// expanded index tensors (one per occupied dim) and the number of dims
+// consumed.
+std::vector<Tensor> expand_bool_key(const Tensor& key, int64_t dim_offset) {
+    auto coords = kernel::NonZero(key);
+    ZT_CHECK(static_cast<int64_t>(coords.size()) == key.dim(),
+             "index: NonZero dim count mismatch");
+    return coords;
+}
+
+// Run the advanced-indexing gather (GET) over `t` with the given Tensor keys
+// already expanded to int64. Returns the gathered result.
+Tensor advanced_index_get(const Tensor& t, const std::vector<TensorKey>& keys) {
+    // Step 1: build a basic-slice pre-pass view. Replace every Index/Tensor key
+    // with a full Slice(None,None,None); pass Slice keys through. The result is
+    // a pure view (no data move).
+    std::vector<TensorKey> pre_keys;
+    pre_keys.reserve(keys.size());
+    for (const auto& k : keys) {
+        if (k.IsSlice()) {
+            pre_keys.push_back(k);
+        } else {
+            pre_keys.push_back(TensorKey::Slice(None, None, None));
+        }
+    }
+    Tensor pre = t.index(pre_keys);  // basic path (no Tensor keys here)
+
+    // Step 2: build the index_tensors list for the advanced engine.
+    //   Index    -> {idx} (shape {1}, Int64)
+    //   Slice    -> 0-d Int64 sentinel (this dim is fully sliced)
+    //   Tensor   -> its (int64) tensor
+    std::vector<Tensor> index_tensors;
+    index_tensors.reserve(pre.dim());
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const TensorKey& k = keys[i];
+        if (k.IsIndex()) {
+            Tensor s(Tensor::ShapeVector{1}, ScalarType::Long, t.device());
+            s.data_ptr<int64_t>()[0] = k.GetIndex();
+            index_tensors.push_back(s);
+        } else if (k.IsSlice()) {
+            index_tensors.push_back(slice_sentinel(t.device()));
+        } else {
+            Tensor idx = k.GetTensor();
+            if (idx.scalar_type() == ScalarType::Bool) {
+                // Bool mask: replace this single key with the NonZero coords
+                // of the dims it covers. The number of output index tensors
+                // equals idx.dim(); they occupy consecutive positions.
+                auto coords = expand_bool_key(idx, static_cast<int64_t>(i));
+                for (auto& c : coords) {
+                    if (c.device() != t.device()) c = c.to(t.device());
+                    index_tensors.push_back(std::move(c));
+                }
+            } else {
+                if (idx.scalar_type() != ScalarType::Long) {
+                    idx = idx.to(ScalarType::Long);
+                }
+                if (idx.device() != t.device()) idx = idx.to(t.device());
+                index_tensors.push_back(idx);
+            }
+        }
+    }
+    // Pad trailing dims (those without an explicit key) with slice sentinels.
+    while (static_cast<int64_t>(index_tensors.size()) < pre.dim()) {
+        index_tensors.push_back(slice_sentinel(t.device()));
+    }
+
+    core::AdvancedIndexPreprocessor aip(pre, index_tensors);
+    const auto& out_shape = aip.GetOutputShape();
+    Tensor::ShapeVector out_sv(out_shape.begin(), out_shape.end());
+    Tensor dst(out_sv, pre.scalar_type(), pre.device());
+    kernel::IndexGet(aip.GetTensor(),
+                     dst,
+                     aip.GetIndexTensors(),
+                     aip.GetIndexedShape(),
+                     aip.GetIndexedStrides());
+    return dst;
+}
+
+}  // namespace
+
+Tensor Tensor::index(const std::vector<TensorKey>& keys) const {
+    ZT_CHECK(defined(), "index: tensor is undefined");
+    // Basic path: no Tensor keys -> pure view (int + slice only).
+    bool has_tensor_key = false;
+    for (const auto& k : keys) {
+        if (k.IsTensor()) {
+            has_tensor_key = true;
+            break;
+        }
+    }
+    if (!has_tensor_key) {
+        Tensor t = *this;
+        int64_t slice_dim = 0;  // axis in the running tensor, counting only
+                                // non-Index keys (Index drops an axis)
+        for (const auto& k : keys) {
+            if (k.IsIndex()) {
+                int64_t idx = k.GetIndex();
+                t = index_extract(t, slice_dim, idx);
+                // IndexExtract removed the axis; slice_dim stays.
+            } else if (k.IsSlice()) {
+                const auto rs =
+                    InstantiateSlice(k.GetSlice(), t.size(slice_dim));
+                t = t.slice(slice_dim, rs.start, rs.stop, rs.step);
+                ++slice_dim;
+            } else {
+                ZT_LOG_ERROR("index: unexpected key mode in basic path");
+            }
+        }
+        return t;
+    }
+    return advanced_index_get(*this, keys);
+}
+
+Tensor& Tensor::index_put_(const std::vector<TensorKey>& keys,
+                           const Tensor& value) {
+    ZT_CHECK(defined(), "index_put_: tensor is undefined");
+    // GET the destination's logical view (same as index), then scatter `value`
+    // into it. For the basic (view) case, scatter = a strided copy of the
+    // broadcast value into the view; for the advanced case, scatter via
+    // kernel::IndexSet.
+    bool has_tensor_key = false;
+    for (const auto& k : keys) {
+        if (k.IsTensor()) {
+            has_tensor_key = true;
+            break;
+        }
+    }
+
+    if (!has_tensor_key) {
+        // Basic path: build the view, then copy broadcast(value) into it.
+        Tensor view = this->index(keys);
+        Tensor v =
+            (value.device() == view.device()) ? value : value.to(view.device());
+        if (v.scalar_type() != view.scalar_type()) {
+            v = v.to(view.scalar_type());
+        }
+        // 0-d / scalar value broadcasts to the view shape.
+        Tensor vb = (v.sizes() == view.sizes()) ? v : v.expand(view.sizes());
+        view.copy_(vb);
+        return *this;
+    }
+
+    // Advanced path. Rebuild the index_tensors exactly as in advanced_index_get
+    // (we duplicate the bookkeeping rather than refactor a shared helper, to
+    // keep the SET entry self-contained).
+    std::vector<TensorKey> pre_keys;
+    pre_keys.reserve(keys.size());
+    for (const auto& k : keys) {
+        if (k.IsSlice())
+            pre_keys.push_back(k);
+        else
+            pre_keys.push_back(TensorKey::Slice(None, None, None));
+    }
+    Tensor pre = this->index(pre_keys);
+
+    std::vector<Tensor> index_tensors;
+    index_tensors.reserve(pre.dim());
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const TensorKey& k = keys[i];
+        if (k.IsIndex()) {
+            Tensor s(Tensor::ShapeVector{1}, ScalarType::Long, device());
+            s.data_ptr<int64_t>()[0] = k.GetIndex();
+            index_tensors.push_back(s);
+        } else if (k.IsSlice()) {
+            index_tensors.push_back(slice_sentinel(device()));
+        } else {
+            Tensor idx = k.GetTensor();
+            if (idx.scalar_type() == ScalarType::Bool) {
+                auto coords = expand_bool_key(idx, static_cast<int64_t>(i));
+                for (auto& c : coords) {
+                    if (c.device() != device()) c = c.to(device());
+                    index_tensors.push_back(std::move(c));
+                }
+            } else {
+                if (idx.scalar_type() != ScalarType::Long) {
+                    idx = idx.to(ScalarType::Long);
+                }
+                if (idx.device() != device()) idx = idx.to(device());
+                index_tensors.push_back(idx);
+            }
+        }
+    }
+    while (static_cast<int64_t>(index_tensors.size()) < pre.dim()) {
+        index_tensors.push_back(slice_sentinel(device()));
+    }
+
+    core::AdvancedIndexPreprocessor aip(pre, index_tensors);
+    const auto& out_shape = aip.GetOutputShape();
+    Tensor::ShapeVector out_sv(out_shape.begin(), out_shape.end());
+
+    // Broadcast `value` to the gather result shape, cast to dst dtype/device.
+    Tensor v = (value.device() == device()) ? value : value.to(device());
+    if (v.scalar_type() != scalar_type()) v = v.to(scalar_type());
+    Tensor vb = (v.sizes() == IntArrayRef(out_sv.data(), out_sv.size()))
+                    ? v
+                    : v.expand(IntArrayRef(out_sv.data(), out_sv.size()));
+
+    // dst = the restrided view of *this (indexed dims stride 0, shape =
+    // output_shape). The Indexer iterates this view at output_shape; the
+    // scatter offset (from indexed_shape/strides) advances each write to the
+    // real indexed element of *this. aip.GetTensor() shares *this's blob, so
+    // writing through it mutates *this.
+    kernel::IndexSet(vb,
+                     aip.GetTensor(),
+                     aip.GetIndexTensors(),
+                     aip.GetIndexedShape(),
+                     aip.GetIndexedStrides());
+    return *this;
+}
+
+Tensor& Tensor::index_put_(const std::vector<TensorKey>& keys, Scalar value) {
+    // Materialize a 0-d scalar tensor and forward.
+    Tensor s(Tensor::ShapeVector{}, value.type(), device());
+    s.fill_(value);
+    return index_put_(keys, s);
+}
+
+Tensor Tensor::operator[](int64_t i) const {
+    return index({TensorKey::Index(i)});
+}
+
+Tensor Tensor::operator[](const SliceSpec& s) const {
+    return index({TensorKey::Slice(s)});
+}
+
+Tensor Tensor::operator[](const Tensor& idx) const {
+    return index({TensorKey::Tensor(idx)});
 }
 
 // ---------------------------------------------------------------------------
