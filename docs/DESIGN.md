@@ -477,7 +477,7 @@ inline Tensor operator+(const Scalar& x, const Tensor& y) { return y.add(x); }
 | 形状操作 | `contiguous view reshape permute transpose transpose() squeeze unsqueeze expand broadcast_to flatten slice clone` | 仅 shape 计算（不碰数据），CPU/CUDA 通用 |
 | 规约 | `sum mean max min`（含 `IntArrayRef dims, bool keepdim`） | CPU + CUDA |
 
-**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）、matmul/mm/bmm/addmm（§8.5.A ✅）。**留二期**：rand/arange 的随机数实现细节。
+**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）、matmul/mm/bmm/addmm（§8.5.A ✅）、rand/随机数引擎（§8.5.C ✅）、DLPack（§8.5.D ✅）、CUDA 缓存分配器（§8.5.E ✅）。**留期 6（见 §8.6）**：一元/二元数学算子扩展（`abs/sqrt/exp/...`、`pow/clamp/where/...`）、规约/累积扩展（`prod/argmin/argmax/cumsum/var/std/...`）、构造/拼接（`cat/stack/split/repeat/linspace/...`）、索引增强（`Ellipsis/NewAxis/index_add_/scatter_/gather_/nonzero()`）、BFloat16 matmul、Python 绑定（pybind11）。
 
 ---
 
@@ -788,7 +788,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] `rand` / 随机数引擎 —— 见 §8.5.C（✅ 已实现）
 - [x] DLPack 互操作 —— 见 §8.5.D（✅ 已实现）
 - [x] `MemoryManagerCached`（CUDA 内存池，四层缓存分配器 + 多流基础设施）—— 见 §8.5.E（✅ 已实现）
-- [ ] Python 绑定（pybind11，可选）—— 见 §8.5.F
+- [ ] Python 绑定（pybind11，可选）—— 见 §8.6.F（**移至期 6**：期 5 聚焦核心 C++ 库，Python 绑定连同算子扩展一并归入期 6）
 - [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
 
 **索引子项实现说明（相对 Open3D 的偏差）**：
@@ -866,6 +866,8 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 #### §8.5.F — Python 绑定（pybind11，可选）
 
+> **已移至期 6 §8.6.F**：期 5 聚焦核心 C++ 库，Python 绑定连同算子扩展一并归入期 6。下表为原始草案，**以 §8.6.F 为准**（补充了对 §8.6.A-E 新算子的暴露）。
+
 | 项 | 决策 |
 |---|---|
 | **依赖** | **pybind11**（`pip install pybind11` 或系统包，CMake `find_package(pybind11 CONFIG)`）。仅当 `BUILD_PYTHON_MODULE=ON` 时启用，默认 **OFF**（不污染纯 C++ 库构建）。 |
@@ -875,6 +877,95 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | **CMake** | 顶层 `option(BUILD_PYTHON_MODULE "Build pybind11 python module" OFF)`；`if(BUILD_PYTHON_MODULE) find_package(pybind11 CONFIG REQUIRED) add_subdirectory(python) endif()`。`python/CMakeLists.txt` 用 `pybind11_add_module(ztensor src)`。 |
 | **风险** | ① Python 引用计数与 Blob 生命周期（Tensor 被 GC 时 Blob 释放——pybind11 默认持有 by value，Blob 在 Python 持有 Tensor 期间存活，正确）。② GIL 与 OpenMP `parallel for` 的交互（OpenMP worker 线程在 GIL 内 OK，但不能回调 Python）。③ ABI：pybind11 编译用的 Python 版本要与运行时一致（CMake `find_package(Python3 COMPONENTS Development)`）。④ CI 无 Python 时默认 OFF 不破坏纯 C++ 构建。 |
 | **验收** | `python/tests/test_basic.py`（pytest）：`import ztensor; zt.ones((2,3))`；`t[1, :]` 切片；`t @ t.T`（依赖 matmul 子项）；`numpy.from_dlpack(t)` 往返。CI 仅在 `BUILD_PYTHON_MODULE=ON` 时跑。 |
+
+---
+
+### 期 6：扩展算子与 Python 绑定（可选 / 后续）
+
+> 期 6 汇总期 5 各子项里显式「留后续」的增强（见 §8.5.A/B/E 与「索引子项实现说明」的非目标清单）以及 §5.3 首期算子清单之外、PyTorch/NumPy 用户预期可用的常规算子。与期 5 同样**各子项相互独立、可单独交付**。打勾的为已完成。源码核对（`grep` 确认）写入本计划时全部未实现。
+>
+> 子项优先级（依赖序）：**§8.6.A 数学算子**（无新依赖，是其余算子的基础）→ **§8.6.C 构造/拼接**（依赖现有 view/expand 机制）→ **§8.6.B 规约/累积**（依赖 §8.6.A 的 `where`/`maximum`）→ **§8.6.D 索引增强**（独立）→ **§8.6.E matmul 扩展**（独立）→ **§8.6.F Python 绑定**（依赖前面所有子项的算子都暴露成 C++ API）。
+
+- [ ] 一元/二元数学算子扩展（§8.6.A）—— `abs/sqrt/exp/log/rsqrt/sin/cos/tanh/sigmoid/reciprocal/floor/ceil/round`、`pow/fmod/remainder/maximum/minimum/clamp/where/logical_*/bitwise_*`
+- [ ] 规约与累积扩展（§8.6.B）—— `prod/argmin/argmax/cumsum/cumprod/var/std/norm/all/any/count_nonzero`
+- [ ] 张量构造与拼接（§8.6.C）—— `cat/stack/split/chunk/repeat/tile/linspace/logspace`
+- [ ] 索引增强（§8.6.D）—— `Ellipsis`（`...`）/`NewAxis`（`None` 独立键）、`index_add_`（原子累积）、`scatter_`/`gather_`/`index_fill_`/`index_copy_`、公共 `nonzero()`
+- [ ] matmul 扩展（§8.6.E）—— BFloat16 matmul（cuBLAS `CUBLAS_COMPUTE_32F_FAST_16BF` 或转 Float 累加）
+- [ ] Python 绑定（§8.6.F，从 §8.5.F 移入）—— pybind11，`import ztensor` + DLPack 互操作
+
+> **非目标（仍留更后续，不在期 6 范围）**：整数 matmul（cuBLASLt int 路径复杂）、autograd、完整 NumPy 兼容（`__array_interface__`）、CUDA 内存池的 slab 跨流偷窃 / `AllocationProfiler` / CUDA graph capture 兼容 / pinned host 缓存 / `expandable_segments`（见 §8.5.E「非目标」）、CUDA 融合广播 matmul kernel。
+
+#### §8.6.A — 一元/二元数学算子扩展
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。复用现有 `ParallelFor` + `Indexer` + `Dispatch.h` 宏。CUDA 数学函数走 `<cuda_runtime>` 的 `__device__` 内建（`sqrtf`/`expf`/`__sinf`/...）；CPU 走 `<cmath>`。 |
+| **范围** | ① **一元**：`abs`、`sqrt`、`rsqrt`、`exp`、`expm1`、`log`、`log2`、`log10`、`log1p`、`sin`/`cos`/`tan`、`sinh`/`cosh`/`tanh`、`asin`/`acos`/`atan`、`sigmoid`、`reciprocal`、`frac`、`floor`/`ceil`/`round`/`trunc`、`sign`、`logical_not`、`bitwise_not`。② **二元**：`pow`、`fmod`/`remainder`、`maximum`/`minimum`（逐元素，**非**规约的 max/min）、`clamp`（min/max 三态重载）、`atan2`、`hypot`、`logical_and`/`logical_or`/`logical_xor`、`bitwise_and`/`or`/`xor`/`lshift`/`rshift`、`where(cond, a, b)`（三元，条件广播）。仅逐元素：走 `UnaryEW`/新增 `TernaryEW`（where）扩展 op-code 表，**不**新增 kernel 框架。 |
+| **API** | 扩展 `enum class UnaryEWOpCode`（现仅 `Neg`）成完整枚举；`BinaryEWOpCode` 加 `Pow/Mod/Maximum/Minimum/...`；新增 `enum class TernaryEWOpCode { Where }` + `TernaryEW(cond, a, b, dst, op)`。`Tensor` 加对应成员方法（`abs()/sqrt()/...`、`pow(other)/clamp(min,max)/...`、静态 `Tensor::where(cond,a,b)`）+ 自由运算符 `pow`。所有走现有四件套 `Op{.h,.cpp,CPU.cpp,CUDA.cu}`。 |
+| **实现要点** | ① `UnaryEWOpCode` 从 1 项扩到 ~20 项，dispatch 用 switch（`-Wswitch` 全覆盖，缺 case 即 `-Werror`）。② CPU/CUDA 各写 element functor（沿用现有「不共享 `OpImpl.h` 防 ODR」约定，见 AGENTS.md 坑）：CPU 是 host lambda，CUDA 是 `__device__` lambda。③ `where` 是首个三元算子：新增 `TernaryEW` 四件套，`Indexer` 支持 3 输入（现有 `DtypePolicy` 扩 `INPUT0_SAME_INPUT1_SAME_OUTPUT_*`）。④ `clamp`/`where` 的输入广播：复用 `BinaryEW` 的 broadcast 形状推导（多输入版本）。⑤ 整数 dtype 的超越函数（`sqrt`/`exp`/...）：`ZT_LOG_ERROR` 拒绝或自动转 Float（与 PyTorch 一致——拒绝更安全）。 |
+| **CMake** | 无新增。算子并入现有 `kernel/cpu/UnaryEWCPU.cpp`、`kernel/cuda/UnaryEWCUDA.cu`；新增 `kernel/TernaryEW.{h,cpp}` + `cpu/TernaryEWCPU.cpp` + `cuda/TernaryEWCUDA.cu`（走同一 `ParallelFor`）。 |
+| **风险** | ① CUDA `__device__` 数学函数的精度与 CPU `<cmath>` 不完全一致（逐元素容差断言用 `EXPECT_NEAR` 而非 `EXPECT_FLOAT_EQ`）。② `where` 引入三元广播——形状推导与 dtype 提升规则要明确（cond 必为 Bool；a/b 走 `promoteTypes`）。③ 逐元素 op-code 表膨胀后 dispatch switch 的可读性（可考虑 `static constexpr` 函数指针表，但首版 switch 够用）。 |
+| **验收** | `tests/test_unary_math.cpp` 新增（每算子一例，CPU+CUDA cross-check NumPy 参考值，含 NaN/Inf 输入如 `log(0)=-inf`、`sqrt(-1)=nan`）；`tests/test_binary_math.cpp`（pow/clamp/maximum/where 广播）；`tests/test_cuda.cpp` 加 `CudaUnary.*`/`CudaWhere.*`。CPU-only / CUDA 构建全绿。 |
+
+#### §8.6.B — 规约与累积扩展
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。复用 `Reduction` 的 `Indexer` + `ReductionOpCode`。`argmin`/`argmax` 需返回索引（int64 输出 + 值，两步规约）；`cumsum`/`cumprod` 是**沿轴累积**（非全规约），走独立 `ParallelFor`（CPU）+ `cub::DeviceScan::ExclusiveSum`（CUDA，`find_package(CUDAToolkit)` 已带 CUB header-only）。`var`/`std` 走两遍 `mean`（Welford 单遍留优化）。 |
+| **范围** | ① **规约**：`prod`（连乘）、`argmin`/`argmax`（返回沿轴极值**索引**，可 keepdim）、`nanmin`/`nanmax`（跳 NaN）、`all`/`any`（Bool 张量规约）、`count_nonzero`。② **累积**：`cumsum`/`cumprod`（沿指定轴，保留形状）、`cummax`/`cummin`（返回值+索引）。③ **统计**：`var`/`std`（可选 `unbiased=true` Bessel 校正）、`norm`（p-范数，p=0/1/2/inf）。 |
+| **API** | 扩展 `enum class ReductionOpCode { Sum, Mean, Min, Max }` 加 `Prod/ArgMin/ArgMax/NanMin/NanMax/All/Any`；`Tensor` 加 `prod/argmin/argmax/all/any/var/std/norm`（含 `dims/keepdim` 重载）。累积独立：`Tensor cumsum(dim)/cumprod(dim)/cummax(dim)/cummin(dim)`（返回值张量或 `(value, index)` 对）。`count_nonzero` 作为成员（全规约，返回 int64 标量）。 |
+| **实现要点** | ① `argmin`/`argmax`：现有 `Reduction` kernel 返回值，需扩展返回 `(value, index)`——CUDA 用两条 atomic 链（值 + 索引）或比较交换，CPU 单线程 serial 回退直接记索引。② `cumsum`/`cumprod`：CPU 沿轴串行扫描（外层并行、内层串行，按行分片）；CUDA 用 CUB（`#include <cub/cub.cuh>`，`cub::DeviceScan::InclusiveSum`），首版可仅支持 `dim=-1`（最内轴）走 CUB 高效路径，其余轴 fall back CPU 式串行。③ `var`/`std`：`mean(x²)-mean(x)²`（两遍，数值稳定性可接受；Welford 留优化），`unbiased` 时分母 `n-1`。④ `norm(p)`：`p=0` → 非零元素数；`p=inf` → `abs().max()`；其余 → `(abs()^p).sum()^(1/p)`。⑤ 整数 `var`/`std`：`mean` 已是 Float，链路自动 Float。 |
+| **CMake** | 无新增（CUB 是 CUDAToolkit 自带 header-only，`target_link_libraries(... PRIVATE CUDA::cudart)` 已传递 include）。`kernel/Reduction.{h,cpp}` 扩展 op-code；新增 `kernel/Scan.{h,cpp}` + `cpu/ScanCPU.cpp` + `cuda/ScanCUDA.cu`（累积独立四件套）。 |
+| **风险** | ① CUB 版本与 CUDA 13.3 的 ABI（CUB 已并入 cccl，`<cub/cub.cuh>` 路径在 `/usr/local/cuda/include/cccl/cub/`，CMake 已 `-isystem .../cccl`）。② `argmin`/`argmax` 的多线程索引竞争（CUDA atomic 要同时比值与比索引——tie-break 规则需文档化，最小索引胜）。③ `cumsum` 沿非内轴的 CUDA 实现（首版 fall back 避免复杂）。④ NaN 语义：`nanmin`/`nanmax` 必须跳 NaN，与 `min`/`max`（NaN 传播）区分。 |
+| **验收** | `tests/test_reduction.cpp` 加 `prod/argmin/argmax/all/any/var/std/norm` 用例（CPU，cross-check NumPy）；新增 `tests/test_scan.cpp`（cumsum/cumprod 沿各轴、含 dim=-1 CUB 路径）；`tests/test_cuda.cpp` 加 `CudaReduction.*` 扩展 + `CudaScan.*`。CPU/CUDA 全绿。 |
+
+#### §8.6.C — 张量构造与拼接
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。`cat`/`stack`/`split`/`chunk` 走 `copy_` + 新建张量；`repeat`/`tile` 走 `expand`（仅 size-1 广播）+ `contiguous()` 物化的扩展版；`linspace`/`logspace` 走 `arange` 同款填充 kernel。 |
+| **范围** | ① **拼接**：`cat(tensors, dim)`（沿现有维拼接）、`stack(tensors, dim)`（沿新维堆叠）、`hstack`/`vstack`/`dstack`（语法糖）。② **切分**：`split(size_or_sections, dim)`（按块大小或块大小列表）、`chunk(n, dim)`（切成 n 份近似等大）、`tensor_split`（返回列表）。③ **重复**：`repeat(repeats)`（按各维重复次数，**非** broadcast——会真实复制）、`tile(reps)`（NumPy `tile` 语义，可加维）。④ **数值序列**：`linspace(start, end, steps, dtype)`（含 `endpoint`）、`logspace(start, end, steps, base)`。 |
+| **API** | 自由函数 `zt::cat/stack/split/chunk/hstack/vstack/dstack`、`linspace/logspace`（加进 `TensorFactories.h`）；成员 `Tensor::repeat(IntArrayRef)/tile(IntArrayRef)`、`Tensor::split/chunk`（返回 `std::vector<Tensor>`）。 |
+| **实现要点** | ① `cat`：算输出 shape + 各输入沿 dim 的偏移，逐输入 `copy_` 到输出视图的对应切片（CPU `memcpy` 区段 / CUDA `cudaMemcpyAsync` Device-to-Device）。② `stack`：`unsqueeze(dim)` 各输入后 `cat`。③ `split`/`chunk`：返回共享 blob 的视图列表（零拷贝，除非跨设备）。④ `repeat`：与 `expand` 关键区别——`expand` 仅 size-1 维零拷贝，`repeat` 任意维都复制（输出必然新 blob）。实现 = 构造输出 + 沿每维 `copy_` 循环填充。⑤ `linspace`：等差填充，复用 `arange` 的 `Fill` 路径但公式为 `start + i*(end-start)/(steps-1)`（`endpoint=false` 时分母 `steps`）。 |
+| **CMake** | 无新增。`cat`/`stack` 走 `kernel/Copy`（已存在）；`linspace`/`logspace` 加进 `TensorFactories.cpp`（复用 `Fill`）。 |
+| **风险** | ① `cat` 的 dtype/device 一致性校验（所有输入同 dtype 同设备，否则 `ZT_LOG_ERROR`）。② `cat` 空列表（返回 0-d 还是抛？PyTorch 抛 `RuntimeError`——跟齐）。③ `repeat` 的内存放大（大 `reps` 导致 OOM——文档化，不做预检）。④ `split` 返回视图的 blob 生命周期（shared_ptr 保活，与 slice 一致）。 |
+| **验收** | `tests/test_construct.cpp` 新增（cat 沿各维 + 非连续输入、stack、split/chunk 等分、repeat vs expand 区别、linspace endpoint）；`tests/test_cuda.cpp` 加 `CudaConstruct.*`（跨设备 cat）。CPU/CUDA 全绿。 |
+
+#### §8.6.D — 索引增强
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。复用 `TensorKey` variant + `AdvancedIndexer`。`index_add_`/`scatter_` 需原子（CUDA `atomicAdd`，CPU 可串行段或 `#pragma omp atomic`）。`nonzero` 公共 API 复用现有内部 `kernel::NonZero`。 |
+| **范围** | ① **键类型**：`Ellipsis`（`...`，占位任意未列维）、`NewAxis`/`None`（独立键——插入新 size-1 维，区别于 slice 的 `None`）。② **原子写**：`index_add_(keys, value, accum)`（累积语义，CUDA 原子 `atomicAdd`）、`scatter_(dim, index, value)`、`scatter_add_(dim, index, value)`（原子累积）。③ **gather 系**：`gather(dim, index)`、`index_fill_(keys, value)`、`index_copy_(keys, value)`、`masked_fill_(mask, value)`、`masked_select(mask)`。④ **查询**：公共 `nonzero()`（返回 `{num_true, ndim}` int64 张量）、`argwhere(mask)`。 |
+| **API** | `TensorKey` 加 `Ellipsis`/`NewAxis` 模式（variant 再加两型）；`Tensor` 加 `index_add_`/`scatter_`/`scatter_add_`/`gather`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`/`nonzero`/`argwhere` 成员。`AdvancedIndexer` 扩 mode 表加 `Add`（累积）。 |
+| **实现要点** | ① `Ellipsis`：`AdvancedIndexPreprocessor` 先定位 `...` 展开成「隐式 slice(`None`,`None`)」填满未列维（NumPy 语义）。② `NewAxis`：在预处理阶段插入 size-1 维（与 `unsqueeze` 等价，但作用在索引位置）。③ `index_add_`/`scatter_add_`：CUDA kernel 用 `atomicAdd`（仅 Float/Double/Half 原生支持，整数需 `atomicCAS` 循环——首版可拒绝整数或 fall back 串行）；CPU `#pragma omp critical` 或单线程。④ `gather`：与现有 `IndexGet` 的 `AdvancedIndexer` 同构，仅 index 张量沿 `dim` 而非第 0 维——泛化 `AdvancedIndexer` 的索引轴。⑤ `nonzero` 公共 API 把现有内部 `NonZero(mask) -> vector<Tensor>` 拼成 `{num_true, ndim}` 单张量（`stack`，依赖 §8.6.C）。 |
+| **CMake** | 无新增。`src/core/AdvancedIndexing.{cpp,h}` 扩展键类型与 mode；`src/kernel/Index.{h,cpp}` 加 `IndexAdd`/`Scatter`（复用 `AdvancedIndexer`）；`src/kernel/NonZero.{h,cpp}` 已有，仅暴露公共入口。 |
+| **风险** | ① `Ellipsis` 展开与混合基础/高级索引的顺序（NumPy 的「advanced indices split the tensor」规则——首版可仅支持单一连续高级索引块以简化，文档化）。② 原子整数累积的 `atomicCAS` 正确性（首版限浮点）。③ `scatter_` 的越界索引（PyTorch 默认抛，跟齐）。④ CUDA `atomicAdd` 对 Half/BFloat16 的支持（CUDA 13 原生 `atomicAdd(__half*, __half)`，BFloat16 需 `atomicCAS` 包一层）。 |
+| **验收** | `tests/test_index.cpp` 加 Ellipsis/NewAxis/混合索引、`index_add_`（累积 vs `index_put_` 的 last-writer-wins）、`scatter_/gather_`、`masked_fill_`、`nonzero()`；`tests/test_cuda.cpp` 加 `CudaIndex.*` 扩展（含原子累积）。CPU/CUDA 全绿。 |
+
+#### §8.6.E — matmul 扩展（BFloat16）
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**（cuBLAS 已链接）。`CUBLAS_COMPUTE_32F_FAST_16BF`（CUDA 11.8+）或转 Float 累加。 |
+| **范围** | `mm`/`bmm`/`matmul`/`addmm` 接受 BFloat16 操作数。整数 matmul **仍非目标**（cuBLASLt int 路径复杂，留更后续）。 |
+| **API** | 解除现有 `check_matmul_dtype` 对 BFloat16 的 `ZT_LOG_ERROR` 拒绝。 |
+| **实现要点** | ① CPU：BFloat16 无 Eigen GEMM，转 Float 计算后写回 BFloat16（与现有 Half CPU 路径同款，复用 `matmul_2d_typed<Half>` 的 float 中转模板——泛化成 `compute_type<BFloat16> = float`）。② CUDA：`cublasGemmEx` 用 `CUDA_R_16BF` 输入 + `CUBLAS_COMPUTE_32F_FAST_16BF` compute type（alpha/beta 仍 float，半精度内部累加），`CUBLAS_COMPUTE_16F` 拒绝（要求 half alpha/beta，与现有 Half 坑同源）。③ dtype 提升链 `matmul_out_dtype` 加 BFloat16（与 Half 同级，BFloat16+BFloat16=BFloat16）。 |
+| **CMake** | 无新增。`src/kernel/cpu/MatMulCPU.cpp`、`src/kernel/cuda/MatMulCUDA.cu` 的 dispatch 加 BFloat16 case。 |
+| **风险** | ① cuBLAS `CUBLAS_COMPUTE_32F_FAST_16BF` 在某些 sm_120（RTX 5060 Ti）上的精度/性能（写容忍度断言 `EXPECT_NEAR`）。② `atomicAdd` BFloat16（若未来加 `baddbmm`）的 `atomicCAS` 包装——本期不涉及。③ BFloat16 matmul 与现有 Half matmul 的代码路径分叉（尽量共用 float 中转模板）。 |
+| **验收** | `tests/test_matmul.cpp` 加 BFloat16 GEMM/batch/1D 用例（CPU 转浮点参考、CUDA 原生 BF16）；`tests/test_cuda.cpp` 加 `CudaMatMul.BFloat16`。CPU/CUDA 全绿，数值容忍 BF16 的 ~2 位精度。 |
+
+#### §8.6.F — Python 绑定（pybind11，从 §8.5.F 移入）
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **pybind11**（`pip install pybind11` 或系统包，CMake `find_package(pybind11 CONFIG)`）。仅当 `BUILD_PYTHON_MODULE=ON` 时启用，默认 **OFF**（不污染纯 C++ 库构建）。 |
+| **范围** | `import ztensor`，包装 `Tensor`（构造、算术、shape 查询、`__getitem__`/`__setitem__` 走 Python slice/int/ellipsis 协议→`TensorKey`、含 §8.6.A-E 新算子）、工厂函数（`empty/zeros/ones/arange/linspace/cat/stack/...`）、`to/contiguous/clone`、DLPack 互操作（`__dlpack__`/`__dlpack_device__`，与 NumPy/PyTorch 零拷贝）。**不**做 autograd、不做完整 NumPy 兼容（`__array_interface__` 可选）。 |
+| **API** | 新增 `python/CMakeLists.txt` + `python/ztensor_python.cpp`（pybind11 `PYBIND11_MODULE(ztensor, m)`）。`Tensor` 用 `py::class_`；`__getitem__` 把 Python key（int/slice/None/Ellipsis/tuple）翻译成 `std::vector<TensorKey>`（依赖 §8.6.D 的 Ellipsis/NewAxis）。返回的 Tensor 支持 `__dlpack__` 导出。 |
+| **实现要点** | ① pybind11 的 `py::class_<Tensor>` 持有 Tensor **by value**（Tensor 是视图，浅拷贝 cheap）。② Python `slice` → `SliceSpec`（start/stop/step 可为 None）；`None`→`zt::None` 或 `NewAxis`（按位置）；`Ellipsis`→§8.6.D 的 Ellipsis 键。③ GIL：所有 C++ 调用持 GIL（ztensor 无后台线程）；`ParallelFor` 在 GIL 内（Python 端不感知）。④ 链接 `ztensor` 静态库 + pybind11::module。⑤ DLPack：实现 `__dlpack__` 调 `ToDLPack()`，让 `numpy.from_dlpack(zt_tensor)` 零拷贝。 |
+| **CMake** | 顶层 `option(BUILD_PYTHON_MODULE "Build pybind11 python module" OFF)`；`if(BUILD_PYTHON_MODULE) find_package(pybind11 CONFIG REQUIRED) add_subdirectory(python) endif()`。`python/CMakeLists.txt` 用 `pybind11_add_module(ztensor src)`。 |
+| **风险** | ① Python 引用计数与 Blob 生命周期（Tensor 被 GC 时 Blob 释放——pybind11 默认持有 by value，Blob 在 Python 持有 Tensor 期间存活，正确）。② GIL 与 OpenMP `parallel for` 的交互（OpenMP worker 线程在 GIL 内 OK，但不能回调 Python）。③ ABI：pybind11 编译用的 Python 版本要与运行时一致（CMake `find_package(Python3 COMPONENTS Development)`）。④ CI 无 Python 时默认 OFF 不破坏纯 C++ 构建。 |
+| **验收** | `python/tests/test_basic.py`（pytest）：`import ztensor; zt.ones((2,3))`；`t[1, :]` 切片；`t @ t.T`（依赖 matmul 子项）；`numpy.from_dlpack(t)` 往返；§8.6.A-E 新算子的 Python 侧 smoke test。CI 仅在 `BUILD_PYTHON_MODULE=ON` 时跑。 |
 
 ---
 
@@ -948,7 +1039,33 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] `tests/test_matmul.cpp` 的 `MatMul.*`（CPU，22 项）与 `tests/test_cuda.cpp` 的 `CudaMatMul.*`（CUDA，11 项）全绿，数值与 NumPy 参考一致。
 - [x] CPU/clang、GCC、CUDA 全绿。
 
-当前测试总计：281 项（CPU-only 构建）、330 项（CUDA 构建，含 8 项 `CudaMemPool.*` 缓存分配器验收）。
+期 6 各子项的验收见 §8.6.A-F 的「验收」行（逐项落地时勾选下面）：
+
+期 6 完成（§8.6.A 数学算子）：
+- [ ] 一元/二元/三元数学算子在 CPU + CUDA 双后端正确，数值与 NumPy 参考一致（容忍 `EXPECT_NEAR`）。
+- [ ] `tests/test_unary_math.cpp`、`tests/test_binary_math.cpp`（CPU）与 `tests/test_cuda.cpp` 的 `CudaUnary.*`/`CudaWhere.*`（CUDA）全绿。
+
+期 6 完成（§8.6.B 规约/累积）：
+- [ ] `prod/argmin/argmax/all/any/var/std/norm/cumsum/cumprod` 在 CPU + CUDA 双后端正确，数值与 NumPy 参考一致。
+- [ ] `tests/test_reduction.cpp` 扩展 + 新增 `tests/test_scan.cpp`（CPU）与 `tests/test_cuda.cpp` 的 `CudaScan.*`（CUDA）全绿。
+
+期 6 完成（§8.6.C 构造/拼接）：
+- [ ] `cat/stack/split/chunk/repeat/tile/linspace/logspace` 在 CPU + CUDA 双后端正确，形状/strides/blob 共享语义与 PyTorch 一致。
+- [ ] 新增 `tests/test_construct.cpp`（CPU）与 `tests/test_cuda.cpp` 的 `CudaConstruct.*`（CUDA）全绿。
+
+期 6 完成（§8.6.D 索引增强）：
+- [ ] `Ellipsis`/`NewAxis`/`index_add_`（原子累积）/`scatter_`/`gather_`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`/`nonzero()`/`argwhere` 在 CPU + CUDA 双后端正确。
+- [ ] `tests/test_index.cpp` 扩展 + `tests/test_cuda.cpp` 的 `CudaIndex.*` 扩展（含原子累积）全绿。
+
+期 6 完成（§8.6.E BFloat16 matmul）：
+- [ ] `mm`/`bmm`/`matmul`/`addmm` 接受 BFloat16 操作数（CPU 转 Float 累加、CUDA 走 `CUBLAS_COMPUTE_32F_FAST_16BF`），数值容忍 BF16 精度。
+- [ ] `tests/test_matmul.cpp` 扩展 + `tests/test_cuda.cpp` 的 `CudaMatMul.BFloat16` 全绿。
+
+期 6 完成（§8.6.F Python 绑定）：
+- [ ] `-DBUILD_PYTHON_MODULE=ON` 产出可 `import ztensor` 的模块；`BUILD_PYTHON_MODULE=OFF`（默认）不破坏纯 C++ 构建。
+- [ ] `python/tests/test_basic.py`（pytest）：`zt.ones((2,3))`、`t[1,:]`、`t @ t.T`、`numpy.from_dlpack(t)` 往返、§8.6.A-E 新算子 smoke test 全绿。
+
+当前测试总计：346 项（CPU-only 构建）、402 项（CUDA 构建，含 8 项 `CudaMemPool.*` 缓存分配器验收 + 14 项 `CudaStream/CudaEventPool/CudaMemPool` 项）。
 
 ---
 
