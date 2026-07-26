@@ -722,14 +722,16 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 ### 期 5：完善（可选 / 后续）
 
-- [x] 索引（`operator[]`、高级索引、`TensorKey`）
-- [ ] matmul / mm / addmm（需 cuBLAS + Eigen）
-- [ ] Half / BFloat16（`ScalarType::Half` 已在枚举里占位，但无对应 C++ 类型实现）
-- [ ] `rand` / 随机数引擎
-- [ ] DLPack 互操作（零拷贝与 PyTorch/NumPy）
+> 期 5 是"完善"阶段，由若干**相互独立**的子项组成（无前后依赖）。每个子项可单独交付。下面把每个子项拆成可执行的微计划：依赖、范围、API、实现要点、风险、验收。打勾的为已完成。
+
+- [x] 索引（`operator[]`、高级索引、`TensorKey`）—— 见本节"索引子项实现说明"
+- [ ] matmul / mm / addmm —— 见 §8.5.A
+- [ ] Half / BFloat16 —— 见 §8.5.B
+- [ ] `rand` / 随机数引擎 —— 见 §8.5.C
+- [ ] DLPack 互操作 —— 见 §8.5.D
+- [ ] `MemoryManagerCached`（CUDA 内存池）—— 见 §8.5.E
+- [ ] Python 绑定（pybind11，可选）—— 见 §8.5.F
 - [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
-- [ ] `MemoryManagerCached`（CUDA 内存池）
-- [ ] Python 绑定（pybind11，可选）
 
 **索引子项实现说明（相对 Open3D 的偏差）**：
 - **TensorKey 用 `std::variant`**（int64 / `SliceSpec` / `shared_ptr<Tensor>`）而非 Open3D 的 pimpl-with-virtual（无 vtable、无堆分配的 `shared_ptr<Impl>`）。Tensor 替代项通过 `shared_ptr<Tensor>` 持有，从而打破 `TensorKey.h` ↔ `Tensor.h` 的头文件循环（前者只前向声明 `Tensor`，构造/访问器实现在 `TensorKey.cpp`）。
@@ -737,9 +739,82 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - **基础索引（int+slice）走纯视图路径**（`Tensor::index` 内部新增 `IndexExtract(dim,idx)`，复用 `Tensor::slice`），零拷贝；**高级索引（含 Tensor 键）走 Open3D 两步法**（先全切片预处理得视图，再 `kernel::IndexGet/Set` gather/scatter）。
 - **布尔掩码经 `kernel::NonZero` 转 int64** 后进入高级路径（CPU 两遍扫描；CUDA 用 `atomicAdd` 计数 + 写位，未用 CUB prefix-sum，留作优化）。
 - **`AdvancedIndexer` 用 mode 条件指针算术统一 gather(GET)/scatter(SET)**（Open3D 同款设计），`GetInputPtr/GetOutputPtr/GetIndexedOffset` 标 `ZT_HOST_DEVICE` 且 inline 在头里，CPU `ParallelFor` 与 CUDA `ElementWiseKernel_` 共用同一 indexer。
-- **`IndexSet` 非 atomic**：重复索引 → last-writer-wins（匹配 PyTorch `index_put_`）；`index_add_` 留后续。
+- **IndexSet 非 atomic**：重复索引 → last-writer-wins（匹配 PyTorch `index_put_`）；`index_add_` 留后续。
 - **`t[i] = v` 仅对基础索引正确**（视图同 blob，经 rvalue `operator=` 深拷贝回写）；高级索引/bool 掩码须显式用 `index_put_`。
 - **非目标**：`Ellipsis`/`NewAxis`/`None`（独立键）、公共 `nonzero()`、`scatter_`/`gather_`、`index_fill_` —— 留后续。
+
+#### §8.5.A — matmul / mm / addmm
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **混合后端**：CPU 走 **Eigen**（系统已装 `/usr/include/eigen3`，无新运行时依赖，CMake `find_package(Eigen3)` header-only）；CUDA 走 **cuBLAS**（系统已装 `/usr/local/cuda/include/cublas_v2.h`，`find_package(CUDAToolkit)` 带 `CUDA::cublas` 目标）。**不**自写 BLAS。 |
+| **范围** | `mm`（2D·2D→2D）、`matmul`（支持 batch + 广播，内部调 mm）、`addmm`（`beta·C + alpha·A·B`）、`bmm`（batch mm）。仅 Float/Double/Half（Half 经 cuBLAS compute-type 半精度或转 Float 计算）；不支持 int matmul（cuBLAS `cublasLtMatmul` int 路径复杂，留后续）。 |
+| **API** | `Tensor mm(const Tensor& self, const Tensor& other)`；`Tensor matmul(const Tensor& other)` 成员；`Tensor addmm(const Tensor& C, const Tensor& A, const Tensor& B, Scalar beta=1, Scalar alpha=1)`。shape 校验：`A:{m,k}` × `B:{k,n}` → `{m,n}`；batched `matmul` 广播 batch 维。 |
+| **实现要点** | ① 新增 `kernel/MatMul.{h,cpp,CPU.cpp,CUDA.cu}` 四件套，但**不**走 element-wise `ParallelFor`（BLAS 路径独立）。② CPU：`MatMulCPU` 用 `Eigen::Map<Eigen::Matrix<T,Dynamic,Dynamic,RowMajor>>` 包裹连续内存调 `.noalias() = A*B`；非连续输入先 `contiguous()`。③ CUDA：`MatMulCUDA` 建 `cublasHandle_t`（单例 + `CUDAScopedDevice`），按 `CUBLAS_OP_N`/列主序转换（ztensor 行主序 ↔ cuBLAS 列主序：`C = A@B` ⟺ `C^T = B^T@A^T`，故调 `cublasGemmEx` 时传 `(B, A)` 反序 + no-op）。④ `addmm`：先 `C *= beta`，再 `cublasGemmEx(alpha, A, B, beta, C)`。⑤ Half：cuBLAS `CUBLAS_COMPUTE_16F` 或 `CUBLAS_COMPUTE_32F_FAST_16F`（输入半精度、内部 Float 累加）。 |
+| **CMake** | `find_package(Eigen3 CONFIG REQUIRED)`（CPU 目标 `PRIVATE` 链 `Eigen3::Eigen`）；`if(BUILD_CUDA_MODULE) enable_language + find_package(CUDAToolkit) + target_link_libraries(ztensor PRIVATE CUDA::cublas) endif()`。Eigen header-only 不影响 CPU-only 构建；cuBLAS 仅 CUDA 构建链接。 |
+| **风险** | ① cuBLAS 列主序 ↔ 行主序转换易错（需用 `(m,n)`→`(n,m)` 反序 + transpose 标志，写测试交叉验证 NumPy）。② `cublasHandle_t` 生命周期（per-device 单例 + stream 绑定，与 `cuda::GetStream()` 对齐）。③ Eigen 3.x 与 ztensor `-Werror` 的某些 `-Wconversion` 警告需 `target_include_directories SYSTEM`。④ Half GEMM 数值精度（半精度累加误差大，默认走 Float 累加）。 |
+| **验收** | `tests/sanity_test.cpp` 新增 `MatMul.*`（CPU）/ `CudaMatMul.*`（CUDA）：`a=arange(6).reshape(2,3)`、`b=arange(12).reshape(3,4)`，`a@b` 与 NumPy 逐元素一致；batched `matmul` {b,2,3}@{b,3,4}；`addmm`；数值 cross-check。CPU/CUDA/GCC 全绿。 |
+
+#### §8.5.B — Half / BFloat16
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。纯位运算实现 IEEE 754 半精度（Half）与 Google BFloat16。参考 `pytorch/c10/util/Half.h`、`BFloat16.h`。 |
+| **范围** | 两个 16-bit C++ 类型 `zt::Half`、`zt::BFloat16`：完整算术（`+ - * /`、比较）、与 float 的无损互转、`std::numeric_limits` 特化、`ScalarType` 枚举接入（`Half` 已占位；新增 `BFloat16` 枚举值）、`ScalarTypeToCppType`/`CppTypeToScalarType` 特化、`Dispatch.h` 宏扩展（Half/BFloat16 进入 `_TO_TEMPLATE`）、`elementSize`/`canCast`/`promoteTypes` 覆盖、`Scalar` 接受 Half/BFloat16。CPU `ParallelFor` 元素算子覆盖 Half/BFloat16；CUDA kernel 同（Half 用 `__half`/`__nv_bfloat16` 内建，BFloat16 同）。 |
+| **API** | 新增 `include/ztensor/zt/Half.h`、`include/ztensor/zt/BFloat16.h`。`Half`/`BFloat16` 是 16-bit POD（隐式可构造自 float、显式转 float）。`Tensor` 无新方法（dtype 自动经现有算子工作）。`ScalarType::BFloat16` 新增；`kHalf`/`kBFloat16` 常量。 |
+| **实现要点** | ① Half：5 位指数 + 10 位尾数 + 1 符号；float→half 用 FPU round-to-nearest-even（或位截断）；参考 PyTorch `Half::from_bits`/`to_bits` + 软浮点回退（CUDA 用 `__half` 原生）。② BFloat16：8 位指数 + 7 位尾数（截断 float 的尾数）；转换即 float 字节的取上 16 位 + round。③ **不**做完整软浮点运算：CPU 上 `a+b` 实际是 `(float)a + (float)b` 再 round 回（与 PyTorch 一致，简单且够用；CUDA 用原生 `__half` 算术走硬件）。④ `promoteTypes(Half, Float)=Float`，`promoteTypes(Half, BFloat16)=Float`（NumPy 式避免歧义）。⑤ `-Werror` 下注意 `__attribute__((packed))`/匿名 struct 的窄化，clang 优先验证。 |
+| **CMake** | 无新增（纯头文件类型，编入现有 TU）。`_zt_public_headers` 加 `Half.h`、`BFloat16.h`。 |
+| **风险** | ① 位运算精度 bug（round-to-nearest-even 实现），需对照 NumPy `float16`/`bfloat16`（`tensorflow`/`jax`）逐值测。② CUDA `__half` 与自研 `Half` 的二进制兼容（必须同为 16-bit little-endian 位布局，`memcpy` 可互转）。③ `-Wswitch` 下的 `ScalarType` 全覆盖（`elementSize`/`canCast`/`promoteTypes`/`scalarTypeCode` 所有 `switch` 都要加 Half/BFloat16 case，否则 `-Werror`）。④ UBSan 下 union/位 reinterpret 要用 `memcpy` 而非 `*reinterpret_cast`。 |
+| **验收** | `tests/sanity_test.cpp` 新增 `HalfTest.*`：float↔half 往返精度（1.0、0.5、0.1、1e-3 的相对误差 < 1e-3）；`ones({4},kHalf).add(...)` dtype 推断；`Half→Float` 升格算术；CUDA 上 `__half` kernel 跑通。`BFloat16Test.*` 同。CPU/CUDA/GCC + UBSan 全绿。 |
+
+#### §8.5.C — rand / 随机数引擎
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。自实现 **Philox 4×32-10** counter-based RNG（PyTorch/Open3D 同款，`pytorch/aten/src/ATen/core/PhiloxRNGEngine.h` 参考）。counter-based 的好处：CPU/CUDA **可复现**（同种子同序列），无锁可并行。 |
+| **范围** | `rand`（均匀 [0,1) Float/Double/Half）、`randn`（标准正态，Box-Muller）、`randint`（整数区间）、`uniform_`/`normal_`（inplace）、`manual_seed`（全局种子）。**仅 Float 类 dtype**（int 随机用 `randint`）。 |
+| **API** | `Tensor rand(IntArrayRef size, TensorOptions={}, std::optional<Generator> gen={})`；`Tensor randn(...)`；`Tensor randint(int64_t low, int64_t high, IntArrayRef size, ...)`；`Tensor& uniform_(double from, double to)`；`Tensor& normal_(double mean, double std)`；`Tensor& random_(int64_t from, int64_t to)`；`void manual_seed(uint64_t seed)`。`Generator` 类（持有 Philox 状态，可显式传以可复现）。 |
+| **实现要点** | ① 新增 `include/ztensor/zt/Generator.h`（`PhiloxEngine`：key+counter，`operator()` 产 4×uint32）+ `src/core/Generator.cpp`。② CPU：`ParallelFor` 每个 workload 取 Philox 子序列（按 `workload_idx` 偏移 counter，避免锁）→ 均匀/正态变换。③ CUDA：Philox 是 `__device__` 友好（纯位运算），grid-stride kernel 内每线程算自己的 counter 偏移（`thread_idx + blockIdx*blockDim`），与 CPU 同种子同序列**逐元素一致**。④ 正态用 Box-Muller（两个均匀→两个正态）。⑤ 全局 generator 单例 + `manual_seed` 设种子。 |
+| **实现要点（设计抉择）** | 不用 `std::mt19937`（非 counter-based，CUDA 不能并行、不可跨设备复现）。 |
+| **CMake** | 无新增依赖。`_zt_sources` 加 `core/Generator.cpp`；CUDA 路径的 Philox kernel 在 `kernel/RandCUDA.cu`（或并入 element-wise 填充）。 |
+| **风险** | ① CPU/CUDA 序列一致性（Philox 是确定的，但必须保证两边 counter/key 推进规则完全一致——这是本子项的核心难点，逐元素断言）。② 并行下的子序列划分（每个 workload 独立 counter 偏移 vs. 顺序推进——前者更易并行，后者更接近串行语义；选前者并文档化）。③ Box-Muller 的尾部精度。④ 大张量（>2^64 元素）counter 溢出——文档化上限。 |
+| **验收** | `tests/Rand.*`（CPU）/ `CudaRand.*`（CUDA）：① `manual_seed(42); rand({1000})` 的均值/方差在 [0,1) 区间内（卡方或 K-S 检验的简化版——检查直方图分桶近似均匀）；② **可复现**：同种子两次 `rand` 完全相等；③ `randn` 均值≈0、std≈1；④ **CPU/CUDA 一致**：`manual_seed(42)` 下 `rand({100}).cpu()` == CPU `rand({100})`（核心跨设备断言）。 |
+
+#### §8.5.D — DLPack 互操作
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**。Vendored 单头 `dlpack/dlpack.h`（v1.2，Open3D 同款，从 dmlc/dlpack 拷贝到 `include/ztensor/zt/dlpack.h` 或 `include/dlpack/dlpack.h`）。 |
+| **范围** | `Tensor::ToDLPack()` / `Tensor::FromDLPack(DLManagedTensorVersioned*)`：零拷贝双向转换。DLPack 是跨框架张量交换的 C ABI（PyTorch/NumPy/JAX/TensorFlow 通用）。Blob 的 deleter 模式（§架构不变式 3）天然适配 DLPack 的 `deleter` 回调。 |
+| **API** | `DLManagedTensorVersioned* ToDLPack() const;`（返回的对象由调用者管理，deleter 释放 Blob）；`static Tensor FromDLPack(const DLManagedTensorVersioned*);`（用 deleter 包装的 Blob 包裹外部内存，零拷贝）。支持 v0.x（`DLManagedTensor`）作为兼容重载。dtype 映射：ztensor `ScalarType` ↔ DLPack `DLDataTypeCode`（kDLFloat/kDLInt/kDLUInt/kDLBool）。device 映射：`kDLCPU`/`kDLCUDA` + index。 |
+| **实现要点** | ① `ToDLPack`：分配 `DLManagedTensorVersioned`，填 shape/strides（**注意 DLPack strides 是字节，ztensor 是元素——必须乘 element_size**）/dtype/device，`data` 指向 `data_ptr_`，`deleter` 持有 `shared_ptr<Blob>` 保活（lambda 捕获 + delete this）。② `FromDLPack`：构造 Blob（device + data_ptr + deleter=lambda 调 `dlmt->deleter(dlmt)`），用 5-元组 Tensor 构造器建视图（strides 从字节转回元素）。③ shape 校验：DLPack 的 `ndim` ≤ MAX_DIMS。④ v1.x 带 `version`/`byte_offset`，v0.x 无——两套接口。 |
+| **CMake** | `_zt_public_headers` 加 vendored `dlpack.h`。无链接。 |
+| **风险** | ① strides 单位（元素 vs 字节）——这是与 PyTorch 互操作最易错点（PyTorch 字节、ztensor 元素），测试必须覆盖带 stride 的 transpose 视图。② deleter 双重释放（Blob 析构 + DLPack deleter 各一次）——用 `shared_ptr<Blob>` 在 deleter lambda 里捕获，确保单一所有权链。③ DLPack v0.x vs v1.x ABI 差异。④ 负 stride / 非连续视图在 DLPack 中的表达（DLPack 允许任意 stride）。 |
+| **验收** | `tests/DLPack.*`：① `to_dlpack`→`from_dlpack` 往返数据一致、shape/strides/dtype/device 一致；② transpose 视图经 DLPack 往返仍非连续、strides 正确（字节↔元素转换）；③ deleter 仅调用一次（用计数器 lambda 断言）；④ CPU + CUDA 两个 device 路径。**不**做真 PyTorch 跨进程测试（CI 无 Python），仅 ABI 自洽。 |
+
+#### §8.5.E — MemoryManagerCached（CUDA 内存池）
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **无新依赖**（纯优化）。移植 Open3D `MemoryManagerCached`（`open3d/core/MemoryManagerCached.{h,cpp}`）——`MemoryManager` 的**装饰器**：缓存 `cudaMalloc`/`cudaFree` 调用，按 size-bucket 复用空闲块。 |
+| **范围** | 仅 **CUDA 后端**（CPU 的 malloc/free 已快，无池化）。`MemoryManagerCached` 实现 `MemoryManagerCUDA` 的同接口（Malloc/Free/Memcpy），内部维护 `unordered_map<size_t, vector<void*>>` 空闲池 + mutex。Malloc 先查池（size ≥ 请求的复用，LIFO），miss 则 `cudaMalloc`；Free 归池而非 `cudaFree`。可选：`MemoryManagerCached::PrintStats()` 统计命中率。 |
+| **API** | 新增 `src/core/MemoryManagerCached.{h,cu}`（CUDA-only，`#ifdef BUILD_CUDA_MODULE`）。通过 `GetMemoryManagerDevice` 注册表把 CUDA 的 impl 换成 cached 版（开关：运行时 env `ZT_DISABLE_CUDA_CACHE` 或编译期 `ZT_DISABLE_CUDA_MEMORY_CACHE`）。对用户透明（`Blob`/`Tensor` 无变化）。 |
+| **实现要点** | ① size-bucket：用 `std::map` 找 ≥ 请求 size 的最小块（或 size-class 取整到 2 的幂，减少碎片）。② 线程安全：`std::mutex` 守池（CUDA stream 多线程提交时）。③ 析构（程序退出）时 `cudaFree` 全池——`atexit` 或静态析构。④ **不**做跨设备池（CPU 与 CUDA 分离）。⑤ 与 `CUDAScopedDevice` 配合：池是 per-device（`unordered_map<device_index, Pool>`）。 |
+| **CMake** | `if(BUILD_CUDA_MODULE) _zt_cuda_sources += core/MemoryManagerCached.cu endif()`。无新依赖。 |
+| **风险** | ① 内存碎片（长跑后池膨胀不释放）——加高水位线 + `cudaFree` 超时块。② 与 `cudaMemsetAsync`/stream 同步（池块复用前可能含脏数据，`Blob` 分配不保证清零，与现状一致，文档化）。③ 缓存正确性回归（已有 41/59 测试必须全绿，证明池透明）。④ ASan 下池块复用的 use-after-free 误报（需 ASan 注解或测试时禁池）。 |
+| **验收** | ① 现有 59/59 CUDA 测试全绿（透明性）；② 新增 `CudaMemPool.*`：反复 `empty({1024})` ×1000，测耗时下降 + `cudaFree` 调用次数下降（用统计接口或 `cudaProfiler`）；③ 命中率统计接口返回非零；④ 开关 `ZT_DISABLE_CUDA_CACHE=1` 时退化为直 `cudaMalloc`。 |
+
+#### §8.5.F — Python 绑定（pybind11，可选）
+
+| 项 | 决策 |
+|---|---|
+| **依赖** | **pybind11**（`pip install pybind11` 或系统包，CMake `find_package(pybind11 CONFIG)`）。仅当 `BUILD_PYTHON_MODULE=ON` 时启用，默认 **OFF**（不污染纯 C++ 库构建）。 |
+| **范围** | `import ztensor`，包装 `Tensor`（构造、算术、shape 查询、`__getitem__`/`__setitem__` 走 Python slice/int/ellipsis 协议→`TensorKey`）、工厂函数（`empty/zeros/ones/arange/...`）、`to/contiguous/clone`、DLPack 互操作（`__dlpack__`/`__dlpack_device__`，与 NumPy/PyTorch 零拷贝）。**不**做 autograd、不做完整 NumPy 兼容（`__array_interface__` 可选）。 |
+| **API** | 新增 `python/CMakeLists.txt` + `python/ztensor_python.cpp`（pybind11 `PYBIND11_MODULE(ztensor, m)`）。`Tensor` 用 `py::class_`；`__getitem__` 把 Python key（int/slice/None/Ellipsis/tuple）翻译成 `std::vector<TensorKey>`。返回的 Tensor 支持 `__dlpack__` 导出。 |
+| **实现要点** | ① pybind11 的 `py::class_<Tensor>` 持有 Tensor **by value**（Tensor 是视图，浅拷贝 cheap）。② Python `slice` → `SliceSpec`（start/stop/step 可为 None）；`None`→`zt::None`；`Ellipsis`/`np.newaxis` 留后续（与索引子项非目标一致）。③ GIL：所有 C++ 调用持 GIL（ztensor 无后台线程）；`ParallelFor` 在 GIL 内（Python 端不感知）。④ 链接 `ztensor` 静态库 + pybind11::module。⑤ DLPack：实现 `__dlpack__` 调 `ToDLPack()`，让 `numpy.from_dlpack(zt_tensor)` 零拷贝。 |
+| **CMake** | 顶层 `option(BUILD_PYTHON_MODULE "Build pybind11 python module" OFF)`；`if(BUILD_PYTHON_MODULE) find_package(pybind11 CONFIG REQUIRED) add_subdirectory(python) endif()`。`python/CMakeLists.txt` 用 `pybind11_add_module(ztensor src)`。 |
+| **风险** | ① Python 引用计数与 Blob 生命周期（Tensor 被 GC 时 Blob 释放——pybind11 默认持有 by value，Blob 在 Python 持有 Tensor 期间存活，正确）。② GIL 与 OpenMP `parallel for` 的交互（OpenMP worker 线程在 GIL 内 OK，但不能回调 Python）。③ ABI：pybind11 编译用的 Python 版本要与运行时一致（CMake `find_package(Python3 COMPONENTS Development)`）。④ CI 无 Python 时默认 OFF 不破坏纯 C++ 构建。 |
+| **验收** | `python/tests/test_basic.py`（pytest）：`import ztensor; zt.ones((2,3))`；`t[1, :]` 切片；`t @ t.T`（依赖 matmul 子项）；`numpy.from_dlpack(t)` 往返。CI 仅在 `BUILD_PYTHON_MODULE=ON` 时跑。 |
 
 ---
 
