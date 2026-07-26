@@ -68,6 +68,7 @@ if(BUILD_CUDA_MODULE)
     set(_zt_cuda_sources
         core/CUDAUtils.cu
         core/CUDAStreamContext.cu
+        core/CUDAEventPool.cu
         core/MemoryManagerCUDA.cu
         kernel/FillCUDA.cu
         kernel/BinaryEWCUDA.cu

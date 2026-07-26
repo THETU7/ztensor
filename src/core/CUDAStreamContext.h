@@ -35,10 +35,8 @@ void SetCurrentStream(cudaStream_t stream);
 // `dependency_stream`.  No-op when the two streams are identical or
 // dependency_stream is nullptr.
 //
-// TODO(E-2): Use CudaEventPool + cudaEventRecord / cudaStreamWaitEvent for
-// proper device-side synchronisation.  The current implementation falls back
-// to host-sync (cudaStreamSynchronize), which is correct but serialises the
-// host.
+// Uses a pooled event edge (cudaEventRecord + cudaStreamWaitEvent) via
+// bridgeStreams with a host-sync fallback on failure.
 void WaitForStream(cudaStream_t execution_stream,
                    cudaStream_t dependency_stream);
 

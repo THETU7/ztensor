@@ -12,6 +12,7 @@
 
 #include <cuda_runtime.h>
 
+#include "core/CUDAEventPool.h"
 #include "core/CUDAStreamContext.h"
 #include "core/CUDAUtils.h"
 
@@ -75,6 +76,86 @@ TEST(CudaStream, NestedGuard) {
 
     ASSERT_EQ(cudaStreamDestroy(s1), cudaSuccess);
     ASSERT_EQ(cudaStreamDestroy(s2), cudaSuccess);
+}
+
+// ===========================================================================
+// CudaEventPool: high-frequency acquire/release reuses events (§8.5.E E-2)
+// ===========================================================================
+TEST(CudaEventPool, HighFrequencyAcquireRelease) {
+    auto& pool = zt::cuda::CudaEventPool::instance();
+    const uint64_t created_before = pool.stats().created.load();
+
+    // Acquire and release enough events to fill the pool at least twice.
+    constexpr int kRounds =
+        static_cast<int>(zt::cuda::CudaEventPool::MAX_POOL_SIZE * 2 + 100);
+    for (int i = 0; i < kRounds; ++i) {
+        cudaEvent_t e = pool.acquire();
+        ASSERT_NE(e, static_cast<cudaEvent_t>(nullptr));
+        pool.release(e);
+    }
+
+    // After cycling through the pool, some events must have been reused.
+    const uint64_t reused = pool.stats().reused.load();
+    const uint64_t created = pool.stats().created.load();
+    EXPECT_GT(reused, static_cast<uint64_t>(0))
+        << "Expected at least one reused event after " << kRounds
+        << " acquire/release cycles (created=" << created << ")";
+    EXPECT_LT(created - created_before, static_cast<uint64_t>(kRounds))
+        << "Created events should be fewer than total cycles thanks to reuse";
+}
+
+// ===========================================================================
+// CudaEventPool: bridgeStreams does not throw (§8.5.E E-2)
+// ===========================================================================
+TEST(CudaEventPool, BridgeStreamsNoThrow) {
+    // Case 1: same stream (from == to) — no-op.
+    EXPECT_NO_THROW(zt::cuda::bridgeStreams(static_cast<cudaStream_t>(0),
+                                            static_cast<cudaStream_t>(0)));
+
+    // Case 2: nullptr from (legacy default stream) — still bridged.
+    EXPECT_NO_THROW(zt::cuda::bridgeStreams(static_cast<cudaStream_t>(0),
+                                            static_cast<cudaStream_t>(0)));
+
+    // Case 3: genuine cross-stream bridge.
+    cudaStream_t s1 = nullptr, s2 = nullptr;
+    ASSERT_EQ(cudaStreamCreate(&s1), cudaSuccess);
+    ASSERT_EQ(cudaStreamCreate(&s2), cudaSuccess);
+    ASSERT_NE(s1, s2);
+
+    EXPECT_NO_THROW(zt::cuda::bridgeStreams(s1, s2));
+    EXPECT_NO_THROW(zt::cuda::bridgeStreams(s2, s1));
+
+    // Clean up.
+    ASSERT_EQ(cudaStreamSynchronize(s1), cudaSuccess);
+    ASSERT_EQ(cudaStreamSynchronize(s2), cudaSuccess);
+    ASSERT_EQ(cudaStreamDestroy(s1), cudaSuccess);
+    ASSERT_EQ(cudaStreamDestroy(s2), cudaSuccess);
+}
+
+// ===========================================================================
+// CudaEventPool: shutdown is idempotent (§8.5.E E-2)
+// ===========================================================================
+TEST(CudaEventPool, ShutdownIdempotent) {
+    auto& pool = zt::cuda::CudaEventPool::instance();
+
+    // Pre-populate the pool with a few events.
+    cudaEvent_t events[4] = {};
+    for (auto& e : events) {
+        e = pool.acquire();
+        ASSERT_NE(e, static_cast<cudaEvent_t>(nullptr));
+    }
+    for (auto& e : events) {
+        pool.release(e);
+    }
+    EXPECT_GT(pool.pooled_count(), static_cast<size_t>(0));
+
+    // First shutdown: drains the pool.
+    pool.shutdown();
+    EXPECT_EQ(pool.pooled_count(), static_cast<size_t>(0));
+
+    // Second shutdown: no-op, must not crash.
+    EXPECT_NO_THROW(pool.shutdown());
+    EXPECT_EQ(pool.pooled_count(), static_cast<size_t>(0));
 }
 
 #endif  // BUILD_CUDA_MODULE
