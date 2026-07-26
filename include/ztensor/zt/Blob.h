@@ -53,6 +53,12 @@ private:
     // For internally-allocated memory this stays null and MemoryManager::Free
     // is used instead.
     std::function<void(void*)> deleter_;
+    // True only for the (byte_size, device) internal-allocation ctor, which
+    // owns its memory and must call MemoryManager::Free. External-memory blobs
+    // (the (device, data_ptr, deleter) ctor) never free via the manager even
+    // when the deleter is null/empty — a null deleter on external memory means
+    // "from_blob with no cleanup, do not free" (AGENTS.md invariant #3).
+    bool owns_memory_ = false;
 };
 
 }  // namespace zt
