@@ -48,6 +48,8 @@ set(_zt_sources
     kernel/IndexCPU.cpp
     kernel/NonZero.cpp
     kernel/NonZeroCPU.cpp
+    kernel/MatMul.cpp
+    kernel/MatMulCPU.cpp
     factory/TensorFactories.cpp
     utility/Log.cpp
 )
@@ -68,6 +70,7 @@ if(BUILD_CUDA_MODULE)
         kernel/ReductionCUDA.cu
         kernel/IndexCUDA.cu
         kernel/NonZeroCUDA.cu
+        kernel/MatMulCUDA.cu
     )
     target_sources(ztensor PRIVATE ${_zt_cuda_sources})
 endif()
@@ -80,8 +83,20 @@ target_include_directories(ztensor
         ${CMAKE_SOURCE_DIR}/src
 )
 
+# Eigen: header-only, used by the CPU matmul kernel. SYSTEM include silences
+# Eigen's own warnings under -Werror without weakening the project's flags.
+target_include_directories(ztensor SYSTEM PRIVATE
+    ${EIGEN3_INCLUDE_DIR})
+
 # spdlog: consumers of public Log.h also need it -> PUBLIC.
 target_link_libraries(ztensor PUBLIC spdlog::spdlog)
+
+# Eigen (header-only CPU matmul) and cuBLAS (CUDA matmul). Eigen links in
+# every build; cuBLAS only when the CUDA backend is on.
+target_link_libraries(ztensor PRIVATE Eigen3::Eigen)
+if(BUILD_CUDA_MODULE)
+    target_link_libraries(ztensor PRIVATE CUDA::cublas)
+endif()
 
 # OpenMP backs the CPU ParallelFor. ParallelFor degrades to serial when it is
 # unavailable, so the find is QUIET and the link conditional.

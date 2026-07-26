@@ -41,6 +41,7 @@ set(ZT_TEST_SOURCES
     test_index.cpp
     test_half.cpp
     test_bfloat16.cpp
+    test_matmul.cpp
     test_cuda.cpp
 )
 

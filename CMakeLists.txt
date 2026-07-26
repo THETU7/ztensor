@@ -66,6 +66,21 @@ include(ZtCoverage)
 find_package(spdlog CONFIG REQUIRED)
 
 # ----------------------------------------------------------------------------
+# Eigen (header-only; backs the CPU matmul GEMM).
+# Always required — the CPU MatMul kernel maps Eigen over contiguous memory.
+# ----------------------------------------------------------------------------
+find_package(Eigen3 CONFIG REQUIRED)
+
+# ----------------------------------------------------------------------------
+# CUDA toolkit (only needed for the cuBLAS link path).
+# The CUDAToolkit package ships the CUDA::cublas imported target used by the
+# CUDA MatMul kernel. Pulled in here so both src/ and tests/ see it.
+# ----------------------------------------------------------------------------
+if(BUILD_CUDA_MODULE)
+    find_package(CUDAToolkit REQUIRED)
+endif()
+
+# ----------------------------------------------------------------------------
 # Library & subdirectories
 # ----------------------------------------------------------------------------
 add_subdirectory(src)

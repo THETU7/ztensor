@@ -30,7 +30,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
-| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): matmul (§8.5.A, Eigen+cuBLAS), rand (§8.5.C, Philox), DLPack (§8.5.D), MemoryManagerCached (§8.5.E), Python bindings (§8.5.F, pybind11) |
+| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): rand (§8.5.C, Philox), DLPack (§8.5.D), MemoryManagerCached (§8.5.E), Python bindings (§8.5.F, pybind11) |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.
@@ -113,7 +113,7 @@ src/core/ParallelFor.h     ParallelFor template + ElementWiseKernel_/ParallelFor
 src/core/AdvancedIndexing.{h,cpp}  AdvancedIndexPreprocessor + AdvancedIndexer (phase 5 indexing)
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
 src/utility/          Log.cpp (spdlog facade)
-src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero (phase 5)
+src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero (phase 5), MatMul (phase 5 §8.5.A — Eigen CPU / cuBLAS CUDA, NOT ParallelFor)
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
 cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report
 tests/                  GoogleTest suite (gtest linked via find_package, system install)
@@ -128,6 +128,7 @@ tests/test_reduction.cpp        sum/mean/max/min (full + per-axis, keepdim)
 tests/test_index.cpp            basic (int/slice), advanced (tensor/bool), index_put_, operator[]
 tests/test_half.cpp             Half (float16): conversion, arithmetic, tensor ops, reductions
 tests/test_bfloat16.cpp         BFloat16: conversion, arithmetic, tensor ops, reductions
+tests/test_matmul.cpp           matmul/mm/bmm/addmm (2D, batched, batch-broadcast, 1D operands)
 tests/test_cuda.cpp             CUDA backend (only compiled under BUILD_CUDA_MODULE)
 examples/basic.cpp      phase demo
 docs/DESIGN.md          the spec — read it
@@ -288,6 +289,18 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   members). Do not move the Tensor alternative to hold a `Tensor` by value in
   the variant — that would require `TensorKey.h` to include `Tensor.h`,
   creating a hard cycle.
+- **MatMul is the BLAS exception to the op quartet (DESIGN §8.5.A)**: unlike
+  every other op, `kernel/MatMul{CPU.cpp,CUDA.cu}` does NOT use
+  `ParallelFor`/`Indexer` — it calls Eigen (CPU) / cuBLAS (CUDA) directly.
+  Shape/broadcast logic lives in `Tensor.cpp`'s `do_mm`/`do_bmm`/`do_matmul`/
+  `do_addmm`, which allocate the output and call `kernel::MatMul` /
+  `kernel::AddMM`. Row-major↔column-major: cuBLAS calls pass `(B, A)` reversed
+  with `CUBLAS_OP_N` on both (since `C_row=A@B ⟺ C_row^T=B^T@A^T`); leading
+  dims are `n`/`k` respectively. Half: CPU promotes to float (Eigen has no
+  half GEMM); CUDA uses `CUBLAS_COMPUTE_32F_FAST_16F` (NOT
+  `CUBLAS_COMPUTE_16F`, which requires half-precision alpha/beta). BFloat16
+  and integer matmul are rejected. Eigen/CUDA-Eigen warnings are silenced with
+  `target_include_directories(... SYSTEM PRIVATE ${EIGEN3_INCLUDE_DIR})`.
 
 ## Testing
 
@@ -314,7 +327,8 @@ each case as its own ctest entry.
 | `test_index.cpp` | basic (int + slice + mixed), advanced (int64 tensor, bool mask, broadcast), index_put_, operator[] |
 | `test_half.cpp` | Half (float16): round-trip, special values, numeric_limits, arithmetic, tensor ops, reductions |
 | `test_bfloat16.cpp` | BFloat16: round-trip, special values, numeric_limits, arithmetic, tensor ops, reductions |
-| `test_cuda.cpp` | CUDA backend (`#ifdef BUILD_CUDA_MODULE`): device transfer, factories, arithmetic, fill, copy cast, reductions, CUDA indexing, CUDA Half/BFloat16 |
+| `test_matmul.cpp` | matmul/mm/bmm/addmm: 2D GEMM, non-contiguous, Half, batched, batch-broadcast, 1D operands, addmm beta/alpha, error paths, free functions |
+| `test_cuda.cpp` | CUDA backend (`#ifdef BUILD_CUDA_MODULE`): device transfer, factories, arithmetic, fill, copy cast, reductions, CUDA indexing, CUDA Half/BFloat16, CUDA matmul (mm/bmm/matmul/addmm, native Half) |
 
 Add new tests in the file that matches the module being tested. Run via
 `ctest --test-dir build` or directly with `./build/tests/zt_sanity_test`.

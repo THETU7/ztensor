@@ -243,4 +243,22 @@ Tensor from_blob(void* data, IntArrayRef sizes, TensorOptions options) {
                      options);
 }
 
+// ---- linear algebra (DESIGN §8.5.A) -----------------------------------------
+// Thin delegates to the Tensor member methods; they exist so call sites can
+// use the free-function PyTorch form (`zt::mm(a, b)`) as well as the method
+// form (`a.mm(b)`).
+
+Tensor mm(const Tensor& self, const Tensor& other) { return self.mm(other); }
+Tensor bmm(const Tensor& self, const Tensor& other) { return self.bmm(other); }
+Tensor matmul(const Tensor& self, const Tensor& other) {
+    return self.matmul(other);
+}
+Tensor addmm(const Tensor& C,
+             const Tensor& A,
+             const Tensor& B,
+             Scalar beta,
+             Scalar alpha) {
+    return C.addmm(A, B, beta, alpha);
+}
+
 }  // namespace zt

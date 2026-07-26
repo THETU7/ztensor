@@ -54,4 +54,17 @@ Tensor from_blob(void* data,
                  std::function<void(void*)> deleter,
                  TensorOptions options = {});
 
+// ---- linear algebra (DESIGN §8.5.A) ----
+// PyTorch-style free functions. Members on Tensor also exist; these delegate
+// to them. Only Float/Double/Half are supported.
+Tensor mm(const Tensor& self, const Tensor& other);
+Tensor bmm(const Tensor& self, const Tensor& other);
+Tensor matmul(const Tensor& self, const Tensor& other);
+// addmm(C, A, B, beta, alpha) = beta*C + alpha*(A@B).
+Tensor addmm(const Tensor& C,
+             const Tensor& A,
+             const Tensor& B,
+             Scalar beta = 1,
+             Scalar alpha = 1);
+
 }  // namespace zt

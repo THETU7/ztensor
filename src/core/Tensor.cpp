@@ -27,6 +27,7 @@
 #include "kernel/Copy.h"
 #include "kernel/Fill.h"
 #include "kernel/Index.h"
+#include "kernel/MatMul.h"
 #include "kernel/NonZero.h"
 #include "kernel/Reduction.h"
 #include "kernel/UnaryEW.h"
@@ -219,6 +220,209 @@ Tensor do_reduction(const Tensor& self,
     const std::vector<int64_t> flat_vec =
         core::ReductionShape(self.sizes(), IntArrayRef(rdims), false);
     return dst.reshape(flat_vec);
+}
+
+// ── phase-5.A matmul helpers (DESIGN §8.5.A) ────────────────────────────────
+
+// Output dtype for matmul. promoteTypes of the operands, but clamped to the
+// supported matmul set {Float, Double, Half}. Integer/BFloat16 operands are
+// rejected at the entry of each public method (below).
+ScalarType matmul_out_dtype(ScalarType a, ScalarType b) {
+    return promoteTypes(a, b);
+}
+
+// Reject dtypes the matmul kernel does not handle.
+void check_matmul_dtype(ScalarType dt) {
+    if (dt != ScalarType::Float && dt != ScalarType::Double &&
+        dt != ScalarType::Half) {
+        ZT_LOG_ERROR("matmul: unsupported dtype {} (only Float/Double/Half)",
+                     toString(dt));
+    }
+}
+
+// Broadcast a pair of batch-shape vectors (leading dims of A and B). Returns
+// the broadcasted batch shape and asserts the per-dim broadcastability.
+std::vector<int64_t> broadcast_batch(IntArrayRef a_batch, IntArrayRef b_batch) {
+    const auto na = a_batch.size();
+    const auto nb = b_batch.size();
+    const std::size_t n = std::max(na, nb);
+    std::vector<int64_t> out;
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const int64_t ad = i + na < n ? 1 : a_batch[i + na - n];
+        const int64_t bd = i + nb < n ? 1 : b_batch[i + nb - n];
+        if (ad != bd && ad != 1 && bd != 1) {
+            ZT_LOG_ERROR(
+                "matmul: batch dims not broadcastable ({} vs {})", ad, bd);
+        }
+        out.push_back(std::max(ad, bd));
+    }
+    return out;
+}
+
+// 2D matmul dispatcher entry point: shape-validate, dtype-check, allocate C,
+// call the kernel.
+Tensor do_mm(const Tensor& A, const Tensor& B) {
+    ZT_CHECK(A.dim() == 2 && B.dim() == 2,
+             "mm: expected 2D inputs, got {} and {}",
+             A.dim(),
+             B.dim());
+    ZT_CHECK(A.size(1) == B.size(0),
+             "mm: incompatible shapes ({}x{} and {}x{})",
+             A.size(0),
+             A.size(1),
+             B.size(0),
+             B.size(1));
+    ZT_CHECK(A.device() == B.device(),
+             "mm: device mismatch ({} vs {})",
+             A.device().string(),
+             B.device().string());
+    const ScalarType out_dt =
+        matmul_out_dtype(A.scalar_type(), B.scalar_type());
+    check_matmul_dtype(out_dt);
+    const Tensor A2 = A.to(out_dt);
+    const Tensor B2 = B.to(out_dt);
+    Tensor C(Tensor::ShapeVector{A2.size(0), B2.size(1)}, out_dt, A2.device());
+    kernel::MatMul(A2, B2, C);
+    return C;
+}
+
+// 3D batched matmul (no batch broadcast): {b,m,k} @ {b,k,n} -> {b,m,n}.
+Tensor do_bmm(const Tensor& A, const Tensor& B) {
+    ZT_CHECK(A.dim() == 3 && B.dim() == 3,
+             "bmm: expected 3D inputs, got {} and {}",
+             A.dim(),
+             B.dim());
+    ZT_CHECK(A.size(0) == B.size(0),
+             "bmm: batch mismatch ({} vs {})",
+             A.size(0),
+             B.size(0));
+    ZT_CHECK(A.size(2) == B.size(1),
+             "bmm: incompatible shapes ({}x{}x{} and {}x{}x{})",
+             A.size(0),
+             A.size(1),
+             A.size(2),
+             B.size(0),
+             B.size(1),
+             B.size(2));
+    ZT_CHECK(A.device() == B.device(),
+             "bmm: device mismatch ({} vs {})",
+             A.device().string(),
+             B.device().string());
+    const ScalarType out_dt =
+        matmul_out_dtype(A.scalar_type(), B.scalar_type());
+    check_matmul_dtype(out_dt);
+    const Tensor A3 = A.to(out_dt);
+    const Tensor B3 = B.to(out_dt);
+    Tensor C(Tensor::ShapeVector{A3.size(0), A3.size(1), B3.size(2)},
+             out_dt,
+             A3.device());
+    kernel::MatMul(A3, B3, C);
+    return C;
+}
+
+// N-d matmul with batch broadcast. Pads 1D operands to 2D, broadcasts batch
+// dims, flattens batch into one (broadcasting via expand+contiguous), runs a
+// batched GEMM, then restores the batch shape and squeezes injected 1D dims.
+//
+//   1D A {k}     -> {1,k}  (squeeze row at the end)
+//   1D B {k}     -> {k,1}  (squeeze col at the end)
+//   batch dims of A and B broadcast like NumPy.
+Tensor do_matmul(const Tensor& self, const Tensor& other) {
+    ZT_CHECK(self.dim() >= 1 && other.dim() >= 1,
+             "matmul: expected at least 1D inputs");
+    ZT_CHECK(self.device() == other.device(),
+             "matmul: device mismatch ({} vs {})",
+             self.device().string(),
+             other.device().string());
+
+    Tensor A = self;
+    Tensor B = other;
+    const bool a_was_1d = A.dim() == 1;
+    const bool b_was_1d = B.dim() == 1;
+    if (a_was_1d) A = A.unsqueeze(0);   // {k} -> {1,k}
+    if (b_was_1d) B = B.unsqueeze(-1);  // {k} -> {k,1}
+
+    const int64_t m = A.size(A.dim() - 2);
+    const int64_t kA = A.size(A.dim() - 1);
+    const int64_t kB = B.size(B.dim() - 2);
+    const int64_t n = B.size(B.dim() - 1);
+    ZT_CHECK(
+        kA == kB, "matmul: incompatible contraction dims ({} and {})", kA, kB);
+
+    // Broadcast the batch dims (everything except the trailing two).
+    const IntArrayRef a_batch(A.sizes().data(), A.dim() - 2);
+    const IntArrayRef b_batch(B.sizes().data(), B.dim() - 2);
+    const std::vector<int64_t> batch = broadcast_batch(a_batch, b_batch);
+
+    // Materialize broadcasted operands: expand batch dims and contiguize so the
+    // trailing-2 matrix dims are packed. Reshape to a flat 3D {B,m,k}/{B,k,n}.
+    std::vector<int64_t> a_full(batch.begin(), batch.end());
+    a_full.push_back(m);
+    a_full.push_back(kA);
+    std::vector<int64_t> b_full(batch.begin(), batch.end());
+    b_full.push_back(kB);
+    b_full.push_back(n);
+    const Tensor Ab = A.expand(a_full).contiguous();
+    const Tensor Bb = B.expand(b_full).contiguous();
+
+    int64_t batch_prod = 1;
+    for (auto d : batch) batch_prod *= d;
+
+    // Reshape to 3D and run a batched GEMM.
+    const Tensor A3 = Ab.reshape({batch_prod, m, kA});
+    const Tensor B3 = Bb.reshape({batch_prod, kA, n});
+    Tensor C3(Tensor::ShapeVector{batch_prod, m, n},
+              matmul_out_dtype(Ab.scalar_type(), Bb.scalar_type()),
+              Ab.device());
+    kernel::MatMul(A3, B3, C3);
+
+    // Reshape back to broadcast batch + {m,n}.
+    std::vector<int64_t> c_shape(batch.begin(), batch.end());
+    if (!a_was_1d) c_shape.push_back(m);
+    if (!b_was_1d) c_shape.push_back(n);
+    return C3.reshape(c_shape);
+}
+
+// addmm: out = beta*C + alpha*(A@B). C is the bias; A {m,k}; B {k,n}; out
+// {m,n}.
+Tensor do_addmm(const Tensor& C,
+                const Tensor& A,
+                const Tensor& B,
+                Scalar beta,
+                Scalar alpha) {
+    ZT_CHECK(C.dim() == 2 && A.dim() == 2 && B.dim() == 2,
+             "addmm: expected 2D inputs, got C ndim {}, A ndim {}, B ndim {}",
+             C.dim(),
+             A.dim(),
+             B.dim());
+    ZT_CHECK(A.size(1) == B.size(0),
+             "addmm: A@B incompatible ({}x{} and {}x{})",
+             A.size(0),
+             A.size(1),
+             B.size(0),
+             B.size(1));
+    ZT_CHECK(C.size(0) == A.size(0) && C.size(1) == B.size(1),
+             "addmm: C shape {}x{} does not match A@B {}x{}",
+             C.size(0),
+             C.size(1),
+             A.size(0),
+             B.size(1));
+    ZT_CHECK(C.device() == A.device() && A.device() == B.device(),
+             "addmm: device mismatch ({} / {} / {})",
+             C.device().string(),
+             A.device().string(),
+             B.device().string());
+    const ScalarType out_dt = matmul_out_dtype(
+        C.scalar_type(), matmul_out_dtype(A.scalar_type(), B.scalar_type()));
+    check_matmul_dtype(out_dt);
+    const Tensor C2 = C.to(out_dt);
+    const Tensor A2 = A.to(out_dt);
+    const Tensor B2 = B.to(out_dt);
+    Tensor out(
+        Tensor::ShapeVector{C2.size(0), C2.size(1)}, out_dt, C2.device());
+    kernel::AddMM(C2, A2, B2, out, beta.toDouble(), alpha.toDouble());
+    return out;
 }
 
 }  // namespace
@@ -822,6 +1026,38 @@ Tensor Tensor::max(IntArrayRef dims, bool keepdim) const {
 Tensor Tensor::min(IntArrayRef dims, bool keepdim) const {
     return do_reduction(
         *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Min);
+}
+
+// ---------------------------------------------------------------------------
+// linear algebra (DESIGN §8.5.A)
+// ---------------------------------------------------------------------------
+
+Tensor Tensor::mm(const Tensor& other) const {
+    check_matmul_dtype(scalar_type());
+    check_matmul_dtype(other.scalar_type());
+    return do_mm(*this, other);
+}
+
+Tensor Tensor::bmm(const Tensor& other) const {
+    check_matmul_dtype(scalar_type());
+    check_matmul_dtype(other.scalar_type());
+    return do_bmm(*this, other);
+}
+
+Tensor Tensor::matmul(const Tensor& other) const {
+    check_matmul_dtype(scalar_type());
+    check_matmul_dtype(other.scalar_type());
+    return do_matmul(*this, other);
+}
+
+Tensor Tensor::addmm(const Tensor& A,
+                     const Tensor& B,
+                     Scalar beta,
+                     Scalar alpha) const {
+    check_matmul_dtype(scalar_type());
+    check_matmul_dtype(A.scalar_type());
+    check_matmul_dtype(B.scalar_type());
+    return do_addmm(*this, A, B, beta, alpha);
 }
 
 // ---------------------------------------------------------------------------

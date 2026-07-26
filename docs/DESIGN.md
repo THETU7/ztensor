@@ -463,7 +463,7 @@ inline Tensor operator+(const Scalar& x, const Tensor& y) { return y.add(x); }
 | 形状操作 | `contiguous view reshape permute transpose transpose() squeeze unsqueeze expand broadcast_to flatten slice clone` | 仅 shape 计算（不碰数据），CPU/CUDA 通用 |
 | 规约 | `sum mean max min`（含 `IntArrayRef dims, bool keepdim`） | CPU + CUDA |
 
-**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）。**留二期**：matmul/mm/addmm（需 cuBLAS/Eigen）、rand/arange 的随机数实现细节。
+**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）、matmul/mm/bmm/addmm（§8.5.A ✅）。**留二期**：rand/arange 的随机数实现细节。
 
 ---
 
@@ -735,7 +735,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 > 期 5 是"完善"阶段，由若干**相互独立**的子项组成（无前后依赖）。每个子项可单独交付。下面把每个子项拆成可执行的微计划：依赖、范围、API、实现要点、风险、验收。打勾的为已完成。
 
 - [x] 索引（`operator[]`、高级索引、`TensorKey`）—— 见本节"索引子项实现说明"
-- [ ] matmul / mm / addmm —— 见 §8.5.A
+- [x] matmul / mm / addmm / bmm —— 见 §8.5.A（✅ 已实现）
 - [x] Half / BFloat16 —— 见 §8.5.B（✅ 已实现）
 - [ ] `rand` / 随机数引擎 —— 见 §8.5.C
 - [ ] DLPack 互操作 —— 见 §8.5.D
@@ -764,6 +764,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | **CMake** | `find_package(Eigen3 CONFIG REQUIRED)`（CPU 目标 `PRIVATE` 链 `Eigen3::Eigen`）；`if(BUILD_CUDA_MODULE) enable_language + find_package(CUDAToolkit) + target_link_libraries(ztensor PRIVATE CUDA::cublas) endif()`。Eigen header-only 不影响 CPU-only 构建；cuBLAS 仅 CUDA 构建链接。 |
 | **风险** | ① cuBLAS 列主序 ↔ 行主序转换易错（需用 `(m,n)`→`(n,m)` 反序 + transpose 标志，写测试交叉验证 NumPy）。② `cublasHandle_t` 生命周期（per-device 单例 + stream 绑定，与 `cuda::GetStream()` 对齐）。③ Eigen 3.x 与 ztensor `-Werror` 的某些 `-Wconversion` 警告需 `target_include_directories SYSTEM`。④ Half GEMM 数值精度（半精度累加误差大，默认走 Float 累加）。 |
 | **验收** | `tests/sanity_test.cpp` 新增 `MatMul.*`（CPU）/ `CudaMatMul.*`（CUDA）：`a=arange(6).reshape(2,3)`、`b=arange(12).reshape(3,4)`，`a@b` 与 NumPy 逐元素一致；batched `matmul` {b,2,3}@{b,3,4}；`addmm`；数值 cross-check。CPU/CUDA/GCC 全绿。 |
+| **实现偏差** | ① **Half 累加两端不同**：CPU 半精度无 Eigen GEMM 支持，Half 输入转 Float 计算、写回 Half；CUDA 走 `CUBLAS_COMPUTE_32F_FAST_16F`（Half 输入、Float 累加），不使用 `CUBLAS_COMPUTE_16F`（其要求 alpha/beta 也是 `__half`，且精度差）。② **BFloat16 matmul 暂不支持**（DESIGN 列了但本轮按用户决策 deferred，`ZT_LOG_ERROR` 拒绝）。整数 matmul 同样拒绝。③ **batch 广播**：`matmul` 把 batch 维广播后 `expand().contiguous()` 物化成 {B,m,k}/{B,k,n}，调一次 strided batched GEMM（cuBLAS）/逐 batch GEMM（Eigen 循环）；未做融合广播 kernel。④ **cuBLAS handle 单例**：`handle_cache()` 是 `unordered_map<device_id, HandleEntry>` 的 Meyers 单例，每次调用 `cublasSetStream` 对齐 `cuda::GetStream()`。⑤ `addmm` 实现：CUDA 端先 `out.copy_(C)`（含 dtype cast），再以 `beta` 作 `GemmEx` 的 beta 参数原位累加（而非 DESIGN 描述的 "C*=beta 再 Gemm"——结果等价但少一次 kernel）。⑥ **API 扩展**：除 `mm/matmul/addmm` 外另实现 `bmm`（3D 批乘、无广播）与同名自由函数 `zt::mm/bmm/matmul/addmm`（PyTorch 双形态）。⑦ Tensor 写入经 `const_cast<void*>(dst.data_ptr())`（与 Indexer 同款，因 kernel 签名按 const& 传 dst）。 |
 
 #### §8.5.B — Half / BFloat16
 
@@ -887,7 +888,14 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] `tests/test_half.cpp`（19 项）与 `tests/test_bfloat16.cpp`（12 项）全绿。
 - [x] CUDA 路径：`tests/test_cuda.cpp` 的 `CudaHalf.*`（4 项）与 `CudaBFloat16.*`（2 项），`__half`/`__nv_bfloat16` 原生类型 + copy with cast 跨设备全绿。
 
-当前测试总计：223 项（CPU-only 构建）、~241 项（CUDA 构建）。
+期 5 matmul 完成（§8.5.A）：
+- [x] `mm`（2D·2D→2D）、`bmm`（3D·3D→3D）、`matmul`（N-d batched + batch 广播 + 1D 操作数）、`addmm`（`beta·C + alpha·A·B`）在 CPU + CUDA 双后端正确。
+- [x] dtype 限定 Float/Double/Half；BFloat16/整数 matmul 经 `ZT_LOG_ERROR` 拒绝。CPU Half 走 Float 累加；CUDA Half 走 `CUBLAS_COMPUTE_32F_FAST_16F`。
+- [x] 非连续输入（如 `a.transpose()`）经 `contiguous()` 自动处理。
+- [x] `tests/test_matmul.cpp` 的 `MatMul.*`（CPU，22 项）与 `tests/test_cuda.cpp` 的 `CudaMatMul.*`（CUDA，11 项）全绿，数值与 NumPy 参考一致。
+- [x] CPU/clang、GCC、CUDA 全绿。
+
+当前测试总计：245 项（CPU-only 构建）、280 项（CUDA 构建）。
 
 ---
 

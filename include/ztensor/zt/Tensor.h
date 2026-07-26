@@ -243,6 +243,25 @@ public:
     Tensor max(IntArrayRef dims, bool keepdim = false) const;
     Tensor min(IntArrayRef dims, bool keepdim = false) const;
 
+    // ── linear algebra (DESIGN §8.5.A) ─────────────────────────────────────
+    // Only Float / Double / Half are supported. BFloat16 and integer matmul
+    // are rejected. Half is computed in float on the CPU (cast back) and
+    // natively via cuBLAS on CUDA.
+    //
+    // mm:    2D·2D -> 2D. (self {m,k}, other {k,n} -> {m,n}.)
+    // bmm:   3D·3D -> 3D, batch dim must match (no broadcast).
+    // matmul: N-d, broadcasts batch dims (all but the last 2). 1D operands
+    //         are unsqueezed to 2D and the injected dim squeezed back.
+    Tensor mm(const Tensor& other) const;
+    Tensor bmm(const Tensor& other) const;
+    Tensor matmul(const Tensor& other) const;
+    // out = beta*self + alpha*(A@B). self is the bias (C); A {m,k}, B {k,n}.
+    // Output dtype follows promote(self, A, B).
+    Tensor addmm(const Tensor& A,
+                 const Tensor& B,
+                 Scalar beta = 1,
+                 Scalar alpha = 1) const;
+
     // ── string repr ────────────────────────────────────────────────────────
     std::string string() const;
 

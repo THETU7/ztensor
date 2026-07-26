@@ -6,9 +6,9 @@
 // Coverage:
 //   Device transfer (to/from CUDA), factories on CUDA, arithmetic on CUDA,
 //   comparisons, fill/zero, copy with cast (on-device + cross-device),
-//   non-contiguous arithmetic, reductions (full + per-axis, small int fallback),
-//   shape ops zero-copy, acceptance test,
-//   CUDA indexing (basic int+slice, advanced tensor, broadcast, boolean mask,
+//   non-contiguous arithmetic, reductions (full + per-axis, small int
+//   fallback), shape ops zero-copy, acceptance test, CUDA indexing (basic
+//   int+slice, advanced tensor, broadcast, boolean mask,
 //     index_put_ tensor + bool),
 //   CUDA Half/BFloat16 (arithmetic, fill+sum, reduction, copy with cast).
 
@@ -61,8 +61,7 @@ TEST(CudaBackend, DeviceAndTransfer) {
 // Factories on CUDA
 // ===========================================================================
 TEST(CudaBackend, Factories) {
-    const auto cuda_opts =
-        zt::TensorOptions().device(zt::Device("cuda:0"));
+    const auto cuda_opts = zt::TensorOptions().device(zt::Device("cuda:0"));
 
     auto ones = zt::ones({2, 3}, cuda_opts);
     EXPECT_TRUE(ones.is_cuda());
@@ -348,8 +347,8 @@ TEST(CudaIndex, AdvancedBroadcastTwoTensors) {
 }
 
 TEST(CudaIndex, BooleanMask) {
-    auto v = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
-                 .to(zt::Device("cuda:0"));
+    auto v =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).to(zt::Device("cuda:0"));
     auto mask = (v > 2).cpu();
     auto mask_d = mask.to(zt::Device("cuda:0"));
     auto r = v.index({zt::TensorKey::Tensor(mask_d)}).cpu();
@@ -375,7 +374,8 @@ TEST(CudaIndex, PutTensorAdvanced) {
 }
 
 TEST(CudaIndex, PutBoolMask) {
-    auto b = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).to(zt::Device("cuda:0"));
+    auto b =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).to(zt::Device("cuda:0"));
     auto mask = (b > 3).cpu();
     auto mask_d = mask.to(zt::Device("cuda:0"));
     b.index_put_({zt::TensorKey::Tensor(mask_d)}, zt::Scalar(0));
@@ -416,8 +416,8 @@ TEST(CudaHalf, Reduction) {
 }
 
 TEST(CudaHalf, CopyWithCast) {
-    auto src = zt::full({4}, zt::Scalar(zt::Half(3.5F)), zt::dtype(zt::kHalf))
-                   .cuda();
+    auto src =
+        zt::full({4}, zt::Scalar(zt::Half(3.5F)), zt::dtype(zt::kHalf)).cuda();
     auto dst = zt::empty({4}, zt::dtype(zt::kFloat));
     dst.copy_(src);
     ASSERT_TRUE(dst.is_cpu());
@@ -437,12 +437,208 @@ TEST(CudaBFloat16, Arithmetic) {
 }
 
 TEST(CudaBFloat16, FillAndSum) {
-    auto t = zt::full({2, 3}, zt::Scalar(zt::BFloat16(3.0F)),
-                      zt::dtype(zt::kBFloat16))
-                 .cuda();
+    auto t =
+        zt::full(
+            {2, 3}, zt::Scalar(zt::BFloat16(3.0F)), zt::dtype(zt::kBFloat16))
+            .cuda();
     auto s = t.sum().cpu();
     EXPECT_EQ(s.scalar_type(), zt::kBFloat16);
     EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::BFloat16>()), 18.0F);
+}
+
+// ===========================================================================
+// CUDA matmul (DESIGN §8.5.A): cuBLAS-backed mm/bmm/matmul/addmm.
+// ===========================================================================
+
+TEST(CudaMatMul, MM) {
+    // a = [[0,1,2],[3,4,5]] (2x3), b = arange(12).reshape(3,4) ->
+    // [[20,23,26,29],
+    //   [56,68,80,92]]
+    auto a =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3}).cuda();
+    auto b = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({3, 4})
+                 .cuda();
+    auto c = a.mm(b).cpu();
+    ASSERT_EQ(c.dim(), 2);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 4);
+    const float* p = c.data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 20.F);
+    EXPECT_FLOAT_EQ(p[1], 23.F);
+    EXPECT_FLOAT_EQ(p[6], 80.F);
+    EXPECT_FLOAT_EQ(p[7], 92.F);
+}
+
+TEST(CudaMatMul, MMNonContiguous) {
+    auto a = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({3, 4})
+                 .cuda();
+    auto at = a.transpose().cuda();  // 4x3 non-contiguous
+    auto b = zt::ones({3, 5}, zt::dtype(zt::kFloat)).cuda();
+    auto c = at.mm(b).cpu();  // 4x5
+    EXPECT_EQ(c.size(0), 4);
+    EXPECT_EQ(c.size(1), 5);
+    const float* cp = c.data_ptr<float>();
+    for (int i = 0; i < 4; ++i) {
+        float expected = 0;
+        for (int r = 0; r < 3; ++r) expected += static_cast<float>(r * 4 + i);
+        EXPECT_FLOAT_EQ(cp[i * 5 + 0], expected);
+        EXPECT_FLOAT_EQ(cp[i * 5 + 4], expected);
+    }
+}
+
+TEST(CudaMatMul, MMFloatDouble) {
+    auto af = zt::full({2, 3}, 2.0, zt::dtype(zt::kFloat)).cuda();
+    auto bf = zt::full({3, 4}, 3.0, zt::dtype(zt::kFloat)).cuda();
+    auto cf = af.mm(bf).cpu();
+    EXPECT_EQ(cf.scalar_type(), zt::kFloat);
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(cf.data_ptr<float>()[i], 18.F);
+
+    auto ad = zt::full({2, 3}, 2.0, zt::dtype(zt::kDouble)).cuda();
+    auto bd = zt::full({3, 4}, 3.0, zt::dtype(zt::kDouble)).cuda();
+    auto cd = ad.mm(bd).cpu();
+    EXPECT_EQ(cd.scalar_type(), zt::kDouble);
+    for (int i = 0; i < 8; ++i)
+        EXPECT_DOUBLE_EQ(cd.data_ptr<double>()[i], 18.0);
+}
+
+TEST(CudaMatMul, MMHalf) {
+    // Half inputs, float-accumulate GEMM (CUBLAS_COMPUTE_32F_FAST_16F).
+    // A@B[i,j] = sum_{p=0..2} 2*3 = 18 per element.
+    auto a = zt::full({2, 3}, zt::Scalar(zt::Half(2.0F)), zt::dtype(zt::kHalf))
+                 .cuda();
+    auto b = zt::full({3, 4}, zt::Scalar(zt::Half(3.0F)), zt::dtype(zt::kHalf))
+                 .cuda();
+    auto c = a.mm(b).cpu();
+    EXPECT_EQ(c.scalar_type(), zt::kHalf);
+    const auto* p = c.data_ptr<zt::Half>();
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(p[i]), 18.0F);  // 3 * (2*3)
+    }
+}
+
+TEST(CudaMatMul, BMM) {
+    auto a = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 2, 3})
+                 .cuda();
+    auto b = zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 3, 4})
+                 .cuda();
+    auto c = a.bmm(b).cpu();
+    ASSERT_EQ(c.dim(), 3);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 2);
+    EXPECT_EQ(c.size(2), 4);
+    // Reference per-batch (matches the CPU test).
+    for (int bat = 0; bat < 2; ++bat) {
+        // a[bat] = arange(bat*6, bat*6+6).reshape(2,3); b[bat] = arange(bat*12,
+        // bat*12+12).reshape(3,4). c[bat][i][j] = sum_p a[i][p]*b[p][j].
+        const float* cp = c.data_ptr<float>() + bat * 8;
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 4; ++j) {
+                float expected = 0;
+                for (int p = 0; p < 3; ++p) {
+                    const float av = static_cast<float>(bat * 6 + i * 3 + p);
+                    const float bv = static_cast<float>(bat * 12 + p * 4 + j);
+                    expected += av * bv;
+                }
+                EXPECT_FLOAT_EQ(cp[i * 4 + j], expected);
+            }
+    }
+}
+
+TEST(CudaMatMul, MatMulBatched) {
+    auto a = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 2, 3})
+                 .cuda();
+    auto b = zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 3, 4})
+                 .cuda();
+    auto c = a.matmul(b).cpu();
+    ASSERT_EQ(c.dim(), 3);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 2);
+    EXPECT_EQ(c.size(2), 4);
+}
+
+TEST(CudaMatMul, MatMulBroadcast) {
+    // A {2,1,2,3}, B {1,3,3,4} -> C {2,3,2,4}
+    auto a = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 1, 2, 3})
+                 .cuda();
+    auto b = zt::arange(0.0, 36.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({1, 3, 3, 4})
+                 .cuda();
+    auto c = a.matmul(b).cpu();
+    ASSERT_EQ(c.dim(), 4);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 3);
+    EXPECT_EQ(c.size(2), 2);
+    EXPECT_EQ(c.size(3), 4);
+    // Reference: c[g,h] = a[g,0] @ b[0,h].
+    for (int g = 0; g < 2; ++g)
+        for (int h = 0; h < 3; ++h)
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 4; ++j) {
+                    float expected = 0;
+                    for (int p = 0; p < 3; ++p) {
+                        const float av = static_cast<float>(g * 6 + i * 3 + p);
+                        const float bv = static_cast<float>(h * 12 + p * 4 + j);
+                        expected += av * bv;
+                    }
+                    const float* cp =
+                        c.data_ptr<float>() + ((g * 3 + h) * 2 + i) * 4 + j;
+                    EXPECT_FLOAT_EQ(*cp, expected);
+                }
+}
+
+TEST(CudaMatMul, MatMul1D) {
+    // {k} @ {k,n} -> {n}
+    auto a = zt::full({3}, 2.0, zt::dtype(zt::kFloat)).cuda();
+    auto b = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({3, 4})
+                 .cuda();
+    auto c = a.matmul(b).cpu();
+    ASSERT_EQ(c.dim(), 1);
+    EXPECT_EQ(c.size(0), 4);
+    for (int j = 0; j < 4; ++j) {
+        float expected = 0;
+        for (int p = 0; p < 3; ++p)
+            expected += 2.F * static_cast<float>(p * 4 + j);
+        EXPECT_FLOAT_EQ(c.data_ptr<float>()[j], expected);
+    }
+}
+
+TEST(CudaMatMul, AddMM) {
+    auto a =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3}).cuda();
+    auto b = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({3, 4})
+                 .cuda();
+    auto c = zt::ones({2, 4}, zt::dtype(zt::kFloat)).cuda();
+    auto out = c.addmm(a, b).cpu();
+    const float* p = out.data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 21.F);  // 1 + 20
+    EXPECT_FLOAT_EQ(p[7], 93.F);  // 1 + 92
+}
+
+TEST(CudaMatMul, AddMMBetaAlpha) {
+    auto a = zt::full({2, 3}, 2.0, zt::dtype(zt::kFloat)).cuda();
+    auto b = zt::full({3, 4}, 3.0, zt::dtype(zt::kFloat)).cuda();
+    auto c = zt::ones({2, 4}, zt::dtype(zt::kFloat)).cuda();
+    auto out = c.addmm(a, b, /*beta=*/2.0, /*alpha=*/0.5).cpu();
+    // 2*1 + 0.5*18 = 11
+    const float* p = out.data_ptr<float>();
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(p[i], 11.F);
+}
+
+TEST(CudaMatMul, DeviceMismatch) {
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3});
+    auto b = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({3, 4})
+                 .cuda();
+    EXPECT_THROW(a.mm(b), std::runtime_error);
 }
 
 #endif  // BUILD_CUDA_MODULE
