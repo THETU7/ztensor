@@ -36,6 +36,7 @@ option(BUILD_CUDA_MODULE    "Build the CUDA backend (requires NVIDIA toolkit)" O
 option(BUILD_TESTS          "Build unit tests"                                     ON)
 option(BUILD_EXAMPLES       "Build examples"                                        ON)
 option(ZT_ENABLE_SANITIZER  "Enable Address/UndefinedBehaviorSanitizer (Clang/GCC)" OFF)
+option(ZT_ENABLE_COVERAGE   "Enable clang source-based coverage report (Clang only)" OFF)
 option(ZT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors"                    ON)
 
 # ----------------------------------------------------------------------------
@@ -57,6 +58,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 include(ZtWarnings)
+include(ZtCoverage)
 
 # ----------------------------------------------------------------------------
 # spdlog (system-installed, compiled static library)
@@ -90,4 +92,5 @@ if(BUILD_CUDA_MODULE)
 endif()
 message(STATUS "  Warnings as errors    : ${ZT_WARNINGS_AS_ERRORS}")
 message(STATUS "  Sanitizers            : ${ZT_ENABLE_SANITIZER}")
+message(STATUS "  Coverage              : ${ZT_ENABLE_COVERAGE}")
 message(STATUS "")

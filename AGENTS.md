@@ -72,6 +72,27 @@ Toolchain on this machine (verified): CMake 4.3, clang 22.1.8 (default),
 GCC 16.1, CUDA 13.2, clang-format / clang-tidy, git-cliff 2.13.1,
 spdlog 1.15.3 (system-installed).
 
+### Coverage report (clang source-based, opt-in)
+
+`ZT_ENABLE_COVERAGE=ON` adds clang's `-fprofile-instr-generate
+-fcoverage-mapping` (forced `-O0 -g`) via the `zt::warnings` INTERFACE target,
+then a `coverage` build target renders the report. **Clang-only** — on GCC the
+option is warned and ignored (no flags, no target), matching
+`ZT_ENABLE_SANITIZER`. `llvm-profdata`/`llvm-cov` must be on `PATH`.
+
+```bash
+env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake -B build \
+    -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DZT_ENABLE_COVERAGE=ON
+env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build -j
+env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target coverage
+# → build/coverage/zt.profdata      merged profile
+# → build/coverage/coverage.json    machine-readable (region/branch/function)
+# → build/coverage/html/index.html  annotated source tree
+# → per-file region/line/branch/function table printed to stdout
+```
+
 ## Code layout
 
 ```
@@ -80,7 +101,8 @@ src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal head
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
 src/utility/          Log.cpp (spdlog facade)
 src/kernel/           (phase 3: op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu,Impl.h]})
-cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC
+cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
+cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report
 tests/sanity_test.cpp   GoogleTest cases (gtest linked via find_package, system install)
 examples/basic.cpp      phase demo
 docs/DESIGN.md          the spec — read it
@@ -175,6 +197,16 @@ as `#include "core/MemoryManager.h"`. Public headers live under
   runtime.
 - **`-fdiagnostics-all-candidates`** is your friend when GCC reports a
   conversion failure without listing candidates.
+- **Optional build flags are orthogonal**: `ZT_ENABLE_SANITIZER` (ASan+UBSan,
+  GCC/Clang) and `ZT_ENABLE_COVERAGE` (clang source-based) are independent
+  INTERFACE flag sets on `zt::warnings`. They can be combined, but coverage
+  forces `-O0` and sanitizers change memory layout — neither should be left on
+  for a release build. Both are clang-first: a clang-only failure under either
+  is a real bug.
+- **Coverage under non-clang is a no-op**: `ZT_ENABLE_COVERAGE=ON` with GCC
+  warns and is ignored (no flags, no `coverage` target), so the option never
+  breaks a GCC build. Do not turn the `zt_add_coverage_target` helper into a
+  hard error on non-clang — that would diverge from the sanitizer option's UX.
 
 ## Testing
 

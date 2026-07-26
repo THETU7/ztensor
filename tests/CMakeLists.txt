@@ -15,3 +15,7 @@ zt_target_set_warnings(zt_sanity_test)
 
 include(GoogleTest)
 gtest_discover_tests(zt_sanity_test)
+
+if(ZT_ENABLE_COVERAGE)
+    zt_add_coverage_target(zt_sanity_test)
+endif()

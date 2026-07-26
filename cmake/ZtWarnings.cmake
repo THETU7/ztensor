@@ -14,6 +14,7 @@
 # Options (set on the command line / cache):
 #   ZT_WARNINGS_AS_ERRORS  (default ON)
 #   ZT_ENABLE_SANITIZER    (default OFF; ASan + UBSan, GCC/Clang only)
+#   ZT_ENABLE_COVERAGE     (default OFF; clang source-based coverage only)
 
 include_guard(GLOBAL)
 
@@ -67,6 +68,28 @@ if(NOT TARGET zt::warnings)
                 -fsanitize=address,undefined -fno-omit-frame-pointer)
             target_link_options(zt_warnings INTERFACE
                 -fsanitize=address,undefined)
+        endif()
+    endif()
+
+    # Coverage (opt-in, clang only — source-based LLVM instrumentation).
+    # GCC has no equivalent of -fcoverage-mapping; -DZT_ENABLE_COVERAGE=ON
+    # under GCC is warned and ignored, matching the sanitizer option's UX.
+    # Note: instrumentation requires -O0 to be meaningful, so it is forced
+    # here regardless of CMAKE_BUILD_TYPE.
+    if(ZT_ENABLE_COVERAGE)
+        if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            message(WARNING
+                "ZT_ENABLE_COVERAGE is only supported on Clang; ignored.")
+        else()
+            target_compile_options(zt_warnings INTERFACE
+                $<$<COMPILE_LANGUAGE:CXX>:
+                    -fprofile-instr-generate
+                    -fcoverage-mapping
+                    -O0
+                    -g
+                >)
+            target_link_options(zt_warnings INTERFACE
+                -fprofile-instr-generate)
         endif()
     endif()
 endif()

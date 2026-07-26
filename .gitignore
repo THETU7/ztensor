@@ -47,3 +47,10 @@ compile_commands.json
 # Doxygen
 docs/html/
 docs/latex/
+
+# Coverage (clang source-based — ZT_ENABLE_COVERAGE)
+*.profraw
+*.profdata
+/coverage/
+/coverage_html/
+/coverage.json
