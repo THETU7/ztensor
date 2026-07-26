@@ -19,6 +19,8 @@ set(_zt_public_headers
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Tensor.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorKey.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorFactories.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Generator.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/dlpack.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/utility/Log.h
 )
 
@@ -31,6 +33,7 @@ set(_zt_sources
     core/MemoryManager.cpp
     core/Tensor.cpp
     core/TensorKey.cpp
+    core/Generator.cpp
     core/Indexer.cpp
     core/ParallelFor.cpp
     core/AdvancedIndexing.cpp
@@ -50,6 +53,8 @@ set(_zt_sources
     kernel/NonZeroCPU.cpp
     kernel/MatMul.cpp
     kernel/MatMulCPU.cpp
+    kernel/Rand.cpp
+    kernel/RandCPU.cpp
     factory/TensorFactories.cpp
     utility/Log.cpp
 )
@@ -71,6 +76,7 @@ if(BUILD_CUDA_MODULE)
         kernel/IndexCUDA.cu
         kernel/NonZeroCUDA.cu
         kernel/MatMulCUDA.cu
+        kernel/RandCUDA.cu
     )
     target_sources(ztensor PRIVATE ${_zt_cuda_sources})
 endif()

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 
+#include "ztensor/zt/Generator.h"
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/Tensor.h"
 #include "ztensor/zt/TensorOptions.h"
@@ -53,6 +54,24 @@ Tensor from_blob(void* data,
                  IntArrayRef strides,
                  std::function<void(void*)> deleter,
                  TensorOptions options = {});
+
+// ---- random (DESIGN §8.5.C) ----
+// Allocate and fill with random samples. dtype defaults to Float.
+Tensor rand(IntArrayRef size, TensorOptions options = {},
+            const Generator& gen = Generator());
+Tensor randn(IntArrayRef size, TensorOptions options = {},
+             const Generator& gen = Generator());
+Tensor randint(int64_t low, int64_t high, IntArrayRef size,
+               TensorOptions options = {},
+               const Generator& gen = Generator());
+
+// In-place random fills on an existing tensor.
+Tensor& uniform_(Tensor& self, double from, double to,
+                 const Generator& gen = Generator());
+Tensor& normal_(Tensor& self, double mean, double stddev,
+                const Generator& gen = Generator());
+Tensor& random_(Tensor& self, int64_t from, int64_t to,
+                const Generator& gen = Generator());
 
 // ---- linear algebra (DESIGN §8.5.A) ----
 // PyTorch-style free functions. Members on Tensor also exist; these delegate

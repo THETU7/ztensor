@@ -25,6 +25,7 @@
 #include "ztensor/zt/ArrayRef.h"
 #include "ztensor/zt/Blob.h"
 #include "ztensor/zt/Device.h"
+#include "ztensor/zt/dlpack.h"
 #include "ztensor/zt/MemoryFormat.h"
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
@@ -261,6 +262,25 @@ public:
                  const Tensor& B,
                  Scalar beta = 1,
                  Scalar alpha = 1) const;
+
+    // ── random (DESIGN §8.5.C) ───────────────────────────────────────────
+    // Factory members that fill `*this` with random samples. Each has a
+    // free-function counterpart declared in TensorFactories.h.
+    //
+    // uniform_([from, to)): fill with uniform samples, preserve this dtype.
+    // normal_(mean, stddev): fill with normal samples, preserve this dtype.
+    // random_(from, to): fill with uniform integers, preserve this dtype.
+    Tensor& uniform_(double from, double to);
+    Tensor& normal_(double mean, double stddev);
+    Tensor& random_(int64_t from, int64_t to);
+
+    // ── DLPack (DESIGN §8.5.D) ───────────────────────────────────────────
+    // Zero-copy export/import via the DLPack C ABI. Strides are converted
+    // between ztensor's element-count convention and DLPack's byte convention
+    // automatically.
+    struct DLManagedTensorVersioned* ToDLPack() const;
+    static Tensor FromDLPack(const struct DLManagedTensorVersioned* dlmt);
+    static Tensor FromDLPack(const struct DLManagedTensor* dlmt);  // v0 compat
 
     // ── string repr ────────────────────────────────────────────────────────
     std::string string() const;

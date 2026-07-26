@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "ztensor/zt/dlpack.h"
 #include "ztensor/zt/TensorFactories.h"
 #include "ztensor/zt/utility/Log.h"
 
@@ -29,6 +30,7 @@
 #include "kernel/Index.h"
 #include "kernel/MatMul.h"
 #include "kernel/NonZero.h"
+#include "kernel/Rand.h"
 #include "kernel/Reduction.h"
 #include "kernel/UnaryEW.h"
 
@@ -1327,6 +1329,289 @@ Tensor Tensor::operator[](const SliceSpec& s) const {
 
 Tensor Tensor::operator[](const Tensor& idx) const {
     return index({TensorKey::Tensor(idx)});
+}
+
+// ---------------------------------------------------------------------------
+// random (DESIGN §8.5.C)
+// ---------------------------------------------------------------------------
+
+Tensor& Tensor::uniform_(double from, double to) {
+    kernel::Uniform_(*this, from, to);
+    return *this;
+}
+
+Tensor& Tensor::normal_(double mean, double stddev) {
+    kernel::Normal_(*this, mean, stddev);
+    return *this;
+}
+
+Tensor& Tensor::random_(int64_t from, int64_t to) {
+    kernel::Random_(*this, from, to);
+    return *this;
+}
+
+// ---------------------------------------------------------------------------
+// DLPack (DESIGN §8.5.D)
+// ---------------------------------------------------------------------------
+
+#include "ztensor/zt/dlpack.h"
+
+namespace {
+
+ScalarType dl_dtype_to_zt(const DLDataType& dt) {
+    switch (dt.code) {
+        case kDLFloat:
+            switch (dt.bits) {
+                case 16: return ScalarType::Half;    // DLPack doesn't distinguish Half/BFloat16 well
+                case 32: return ScalarType::Float;
+                case 64: return ScalarType::Double;
+            }
+            break;
+        case kDLInt:
+            switch (dt.bits) {
+                case 8:  return ScalarType::Char;
+                case 16: return ScalarType::Short;
+                case 32: return ScalarType::Int;
+                case 64: return ScalarType::Long;
+            }
+            break;
+        case kDLUInt:
+            switch (dt.bits) {
+                case 8:  return ScalarType::Byte;
+                // 16/32/64 unsigned not directly representable; map to signed
+                case 16: return ScalarType::Short;
+                case 32: return ScalarType::Int;
+                case 64: return ScalarType::Long;
+            }
+            break;
+        case kDLBool:
+            return dt.bits == 8 ? ScalarType::Bool : ScalarType::Undefined;
+        default:
+            break;
+    }
+    return ScalarType::Undefined;
+}
+
+DLDataType zt_dtype_to_dl(ScalarType st) {
+    DLDataType dt;
+    dt.lanes = 1;
+    switch (st) {
+        case ScalarType::Byte:
+            dt.code = kDLUInt; dt.bits = 8; break;
+        case ScalarType::Char:
+            dt.code = kDLInt; dt.bits = 8; break;
+        case ScalarType::Short:
+            dt.code = kDLInt; dt.bits = 16; break;
+        case ScalarType::Int:
+            dt.code = kDLInt; dt.bits = 32; break;
+        case ScalarType::Long:
+            dt.code = kDLInt; dt.bits = 64; break;
+        case ScalarType::Half:
+            dt.code = kDLFloat; dt.bits = 16; break;
+        case ScalarType::BFloat16:
+            dt.code = kDLFloat; dt.bits = 16; break;
+        case ScalarType::Float:
+            dt.code = kDLFloat; dt.bits = 32; break;
+        case ScalarType::Double:
+            dt.code = kDLFloat; dt.bits = 64; break;
+        case ScalarType::Bool:
+            dt.code = kDLBool; dt.bits = 8; break;
+        default:
+            dt.code = kDLFloat; dt.bits = 32; break;
+    }
+    return dt;
+}
+
+DLDevice zt_device_to_dl(const Device& dev) {
+    DLDevice dldev;
+    if (dev.is_cpu()) {
+        dldev.device_type = kDLCPU;
+    } else if (dev.is_cuda()) {
+        dldev.device_type = kDLCUDA;
+    } else {
+        dldev.device_type = kDLCPU;  // fallback
+    }
+    dldev.device_id = dev.is_cpu() ? 0 : dev.index();
+    return dldev;
+}
+
+Device dl_device_to_zt(const DLDevice& dldev) {
+    if (dldev.device_type == kDLCPU) {
+        return Device(kCPU);
+    }
+    if (dldev.device_type == kDLCUDA) {
+        return Device(DeviceType::CUDA, static_cast<int8_t>(dldev.device_id));
+    }
+    return Device(kCPU);  // fallback
+}
+
+}  // namespace
+
+DLManagedTensorVersioned* Tensor::ToDLPack() const {
+    const int64_t ndim = this->ndimension();
+    const std::size_t esize = element_size();
+
+    // Allocate the managed tensor on the heap; the consumer must call deleter.
+    auto* dlmt = new DLManagedTensorVersioned;
+    std::memset(dlmt, 0, sizeof(*dlmt));
+
+    dlmt->version.major = 1;
+    dlmt->version.minor = 2;
+    dlmt->version.patch = 0;
+
+    dlmt->dl_tensor.ndim = static_cast<int32_t>(ndim);
+    dlmt->dl_tensor.dtype = zt_dtype_to_dl(dtype_);
+    dlmt->dl_tensor.device = zt_device_to_dl(device());
+    dlmt->dl_tensor.data =
+        static_cast<char*>(data_ptr_);
+    dlmt->dl_tensor.byte_offset = 0;
+
+    // Allocate shape array (managed by dlmt, freed by deleter).
+    auto* shape_buf = new int64_t[ndim * 2];  // shape + strides together
+    auto* stride_buf = shape_buf + ndim;
+    for (int64_t i = 0; i < ndim; ++i) {
+        shape_buf[i] = shape_[i];
+        // ztensor strides are in elements; DLPack wants bytes.
+        stride_buf[i] = strides_[i] * static_cast<int64_t>(esize);
+    }
+    dlmt->dl_tensor.shape = shape_buf;
+    dlmt->dl_tensor.strides = stride_buf;
+
+    // The deleter keeps the backing Blob alive until the consumer is done.
+    // We capture a shared_ptr copy of blob_ to extend its lifetime.
+    auto blob_holder = blob_;
+    dlmt->manager_ctx = new std::shared_ptr<Blob>(blob_holder);
+    dlmt->deleter = [](DLManagedTensorVersioned* self) {
+        // Release the Blob reference.
+        delete static_cast<std::shared_ptr<Blob>*>(self->manager_ctx);
+        // Free shape/strides array.
+        delete[] self->dl_tensor.shape;  // shape_buf (strides follows)
+        // Free the wrapper.
+        delete self;
+    };
+
+    return dlmt;
+}
+
+Tensor Tensor::FromDLPack(const DLManagedTensorVersioned* dlmt) {
+    ZT_CHECK(dlmt != nullptr, "FromDLPack: nullptr argument");
+    const DLTensor& dlt = dlmt->dl_tensor;
+    const int64_t ndim = static_cast<int64_t>(dlt.ndim);
+    ZT_CHECK(ndim >= 0 && ndim <= core::MAX_DIMS,
+             "FromDLPack: ndim {} exceeds MAX_DIMS ({})",
+             ndim, core::MAX_DIMS);
+
+    ScalarType st = dl_dtype_to_zt(dlt.dtype);
+    ZT_CHECK(st != ScalarType::Undefined,
+             "FromDLPack: unsupported dtype (code={}, bits={})",
+             static_cast<int>(dlt.dtype.code),
+             static_cast<int>(dlt.dtype.bits));
+
+    Device dev = dl_device_to_zt(dlt.device);
+
+    ShapeVector shape(ndim);
+    ShapeVector strides(ndim);
+    const std::size_t esize = elementSize(st);
+
+    if (dlt.shape != nullptr) {
+        for (int64_t i = 0; i < ndim; ++i) {
+            shape[i] = dlt.shape[i];
+        }
+    }
+    if (dlt.strides != nullptr) {
+        // DLPack strides are in bytes; ztensor stores elements.
+        for (int64_t i = 0; i < ndim; ++i) {
+            strides[i] = dlt.strides[i] / static_cast<int64_t>(esize);
+        }
+    } else {
+        // No strides → row-major contiguous.
+        strides = contiguous_strides(shape);
+    }
+
+    void* data = static_cast<char*>(dlt.data) + dlt.byte_offset;
+
+    // Wrap the DLPack memory in a Blob whose deleter invokes the DLPack
+    // deleter once. `dlmt` is const, but the original API may cast away const
+    // in its deleter call; we capture a copy of dlmt and call its deleter
+    // (the DLPack spec says the consumer takes ownership).
+    auto* dlmt_copy = dlmt;
+    auto blob_deleter = [dlmt_copy](void*) {
+        if (dlmt_copy->deleter != nullptr) {
+            dlmt_copy->deleter(const_cast<DLManagedTensorVersioned*>(dlmt_copy));
+        }
+    };
+
+    auto blob = std::make_shared<Blob>(dev, data, blob_deleter);
+    return Tensor(shape, strides, data, st, blob);
+}
+
+Tensor Tensor::FromDLPack(const DLManagedTensor* dlmt) {
+    ZT_CHECK(dlmt != nullptr, "FromDLPack(v0): nullptr argument");
+    // Wrap the v0 struct as v1 for the main implementation.
+    DLManagedTensorVersioned dlmt_v1;
+    std::memset(&dlmt_v1, 0, sizeof(dlmt_v1));
+    dlmt_v1.version.major = 0;
+    dlmt_v1.version.minor = 6;
+    dlmt_v1.dl_tensor = dlmt->dl_tensor;
+    dlmt_v1.manager_ctx = dlmt->manager_ctx;
+    // Adapt v0 deleter (takes DLManagedTensor*) to v1 signature.
+    dlmt_v1.deleter = [](DLManagedTensorVersioned* self) {
+        // We need to reconstruct the original v0 struct to call its deleter.
+        // The v0 dl_tensor and manager_ctx were copied; build a temp v0 struct.
+        DLManagedTensor v0;
+        v0.dl_tensor = self->dl_tensor;
+        v0.manager_ctx = self->manager_ctx;
+        // We don't have the original v0 deleter stored here... we stored it
+        // in a side channel. See below.
+    };
+    // This v0 compat path requires careful deleter handling. For simplicity,
+    // we capture the v0 deleter in a context pointer.
+    // NOTE: This compat path is simplified — we store the v0 deleter in
+    // manager_ctx by wrapping both.
+
+    // Better approach: store both v0 pointer and v0 deleter in the context.
+    struct V0Context {
+        const DLManagedTensor* original;
+    };
+    auto* ctx = new V0Context{dlmt};
+
+    auto blob_deleter = [ctx](void*) {
+        if (ctx->original->deleter != nullptr) {
+            ctx->original->deleter(
+                const_cast<DLManagedTensor*>(ctx->original));
+        }
+        delete ctx;
+    };
+
+    // Copy data from v0 struct.
+    ScalarType st = dl_dtype_to_zt(dlmt->dl_tensor.dtype);
+    ZT_CHECK(st != ScalarType::Undefined,
+             "FromDLPack(v0): unsupported dtype");
+
+    Device dev = dl_device_to_zt(dlmt->dl_tensor.device);
+    int64_t ndim = dlmt->dl_tensor.ndim;
+    std::size_t esize = elementSize(st);
+
+    ShapeVector shape(ndim);
+    ShapeVector strides(ndim);
+    if (dlmt->dl_tensor.shape != nullptr) {
+        for (int64_t i = 0; i < ndim; ++i) {
+            shape[i] = dlmt->dl_tensor.shape[i];
+        }
+    }
+    if (dlmt->dl_tensor.strides != nullptr) {
+        for (int64_t i = 0; i < ndim; ++i) {
+            strides[i] = dlmt->dl_tensor.strides[i] /
+                         static_cast<int64_t>(esize);
+        }
+    } else {
+        strides = contiguous_strides(shape);
+    }
+
+    void* data = static_cast<char*>(dlmt->dl_tensor.data) +
+                 dlmt->dl_tensor.byte_offset;
+    auto blob = std::make_shared<Blob>(dev, data, blob_deleter);
+    return Tensor(shape, strides, data, st, blob);
 }
 
 // ---------------------------------------------------------------------------

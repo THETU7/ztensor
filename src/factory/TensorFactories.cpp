@@ -13,6 +13,7 @@
 #include "ztensor/zt/utility/Log.h"
 
 #include "core/MemoryManager.h"
+#include "kernel/Rand.h"
 
 namespace zt {
 namespace {
@@ -259,6 +260,50 @@ Tensor addmm(const Tensor& C,
              Scalar beta,
              Scalar alpha) {
     return C.addmm(A, B, beta, alpha);
+}
+
+// ---- random (DESIGN §8.5.C) -------------------------------------------------
+
+Tensor rand(IntArrayRef size, TensorOptions options, const Generator& gen) {
+    options = resolved_options(options);
+    Tensor t = empty(size, options);
+    kernel::Rand(t, /*from=*/0.0, /*to=*/1.0, gen);
+    return t;
+}
+
+Tensor randn(IntArrayRef size, TensorOptions options, const Generator& gen) {
+    options = resolved_options(options);
+    Tensor t = empty(size, options);
+    kernel::RandN(t, /*mean=*/0.0, /*stddev=*/1.0, gen);
+    return t;
+}
+
+Tensor randint(int64_t low, int64_t high, IntArrayRef size,
+               TensorOptions options, const Generator& gen) {
+    // Default to Long if no dtype specified (PyTorch convention).
+    if (!options.has_dtype()) options = options.dtype(ScalarType::Long);
+    options = resolved_options(options);
+    Tensor t = empty(size, options);
+    kernel::RandInt(t, low, high, gen);
+    return t;
+}
+
+Tensor& uniform_(Tensor& self, double from, double to,
+                 const Generator& gen) {
+    kernel::Uniform_(self, from, to, gen);
+    return self;
+}
+
+Tensor& normal_(Tensor& self, double mean, double stddev,
+                const Generator& gen) {
+    kernel::Normal_(self, mean, stddev, gen);
+    return self;
+}
+
+Tensor& random_(Tensor& self, int64_t from, int64_t to,
+                const Generator& gen) {
+    kernel::Random_(self, from, to, gen);
+    return self;
 }
 
 }  // namespace zt
