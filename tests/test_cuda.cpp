@@ -641,4 +641,136 @@ TEST(CudaMatMul, DeviceMismatch) {
     EXPECT_THROW(a.mm(b), std::runtime_error);
 }
 
+// ===========================================================================
+// CUDA mirrors of the new CPU edge-case tests. Each runs the op on GPU, copies
+// the result to host, and asserts against the same reference as the CPU test.
+// ===========================================================================
+
+// ── Empty contraction (k=0) on CUDA: was a segfault source bug, fixed by the
+// k==0 guard in do_mm/do_matmul. Verifies the fix holds on the cuBLAS path.
+TEST(CudaMatMul, EmptyContraction) {
+    auto a = zt::zeros({2, 0}, zt::dtype(zt::kFloat)).cuda();
+    auto b = zt::zeros({0, 3}, zt::dtype(zt::kFloat)).cuda();
+    auto c = a.matmul(b).cpu();
+    ASSERT_EQ(c.dim(), 2);
+    ASSERT_EQ(c.size(0), 2);
+    ASSERT_EQ(c.size(1), 3);
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], 0.F);
+}
+
+TEST(CudaMatMul, BatchedEmptyContraction) {
+    auto a = zt::zeros({2, 2, 0}, zt::dtype(zt::kFloat)).cuda();
+    auto b = zt::zeros({0, 3}, zt::dtype(zt::kFloat)).cuda();
+    auto c = a.matmul(b).cpu();
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), 2);
+    ASSERT_EQ(c.size(1), 2);
+    ASSERT_EQ(c.size(2), 3);
+    for (int i = 0; i < 12; ++i) EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], 0.F);
+}
+
+TEST(CudaMatMul, MatVec) {
+    // (M,N) @ (N,) -> (M,) on GPU.
+    const int M = 4, N = 3;
+    auto a = zt::arange(0.0, M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({M, N})
+                 .cuda();
+    auto b = zt::arange(0.0, N, 1.0, zt::dtype(zt::kFloat)).cuda();
+    auto c = a.matmul(b).cpu();
+    ASSERT_EQ(c.dim(), 1);
+    ASSERT_EQ(c.size(0), M);
+    for (int i = 0; i < M; ++i) {
+        float expected = 0;
+        for (int p = 0; p < N; ++p)
+            expected += static_cast<float>(i * N + p) * p;
+        EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], expected);
+    }
+}
+
+// ── Reductions with keepdim and empty reduction set on CUDA ───────────────
+TEST(CudaReduction, KeepDim) {
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    auto mx = a.max({1}, /*keepdim=*/true).cpu();  // {2,1}
+    ASSERT_EQ(mx.dim(), 2);
+    EXPECT_EQ(mx.size(0), 2);
+    EXPECT_EQ(mx.size(1), 1);
+    EXPECT_EQ(mx.data_ptr<int32_t>()[0], 2);
+    EXPECT_EQ(mx.data_ptr<int32_t>()[1], 5);
+
+    auto mn = a.min({0}, /*keepdim=*/true).cpu();  // {1,3}
+    ASSERT_EQ(mn.dim(), 2);
+    EXPECT_EQ(mn.size(0), 1);
+    EXPECT_EQ(mn.size(1), 3);
+    EXPECT_EQ(mn.data_ptr<int32_t>()[0], 0);
+    EXPECT_EQ(mn.data_ptr<int32_t>()[2], 2);
+}
+
+TEST(CudaReduction, EmptySumDim) {
+    auto t = zt::zeros({3, 0}, zt::dtype(zt::kFloat)).cuda();
+    auto s = t.sum(1).cpu();  // {3} all zero
+    ASSERT_EQ(s.dim(), 1);
+    ASSERT_EQ(s.size(0), 3);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(s.data_ptr<float>()[i], 0.F);
+}
+
+// ── Duplicate-index non-accumulation on CUDA (parity with CPU test) ───────
+TEST(CudaIndex, DuplicateIndicesNonAccumulating) {
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong)).cuda();
+    auto vals = zt::full({3, 3}, zt::Scalar(0), zt::dtype(zt::kInt)).cuda();
+    // vals[0,0]=10, vals[1,0]=20, vals[2,0]=30 (host-visible via cpu() write).
+    auto vals_h = vals.cpu();
+    vals_h.data_ptr<int32_t>()[0 * 3 + 0] = 10;
+    vals_h.data_ptr<int32_t>()[1 * 3 + 0] = 20;
+    vals_h.data_ptr<int32_t>()[2 * 3 + 0] = 30;
+    vals.copy_(vals_h);
+
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt)).cuda();
+    b.index_put_({zt::TensorKey::Tensor(idx)}, vals);
+    auto bh = b.cpu();
+    const auto* p = bh.data_ptr<int32_t>();
+
+    // Duplicate row 0: one of the writes, never the accumulated 30.
+    const int32_t row0 = p[0 * 3 + 0];
+    EXPECT_TRUE(row0 == 10 || row0 == 20)
+        << "duplicate index must hold one written value (got " << row0 << ")";
+    EXPECT_NE(row0, 30);
+    EXPECT_EQ(p[1 * 3 + 0], 30);  // single write -> 30
+}
+
+// ── BFloat16 parity on CUDA: neg + min/max + copy-cast ────────────────────
+TEST(CudaBFloat16, Parity) {
+    auto a =
+        zt::full({4}, zt::Scalar(zt::BFloat16(1.5f)), zt::dtype(zt::kBFloat16))
+            .cuda();
+    auto neg = a.neg().cpu();
+    EXPECT_EQ(neg.scalar_type(), zt::kBFloat16);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(neg.data_ptr<zt::BFloat16>()[i]),
+                        -1.5f);
+    }
+
+    auto m =
+        zt::full(
+            {2, 3}, zt::Scalar(zt::BFloat16(2.0f)), zt::dtype(zt::kBFloat16))
+            .cuda();
+    EXPECT_FLOAT_EQ(static_cast<float>(m.min().cpu().item<zt::BFloat16>()),
+                    2.0f);
+    EXPECT_FLOAT_EQ(static_cast<float>(m.max().cpu().item<zt::BFloat16>()),
+                    2.0f);
+
+    // Copy-cast BF16 -> Float on GPU.
+    auto src =
+        zt::full({4}, zt::Scalar(zt::BFloat16(2.5f)), zt::dtype(zt::kBFloat16))
+            .cuda();
+    auto dst = zt::empty({4}, zt::dtype(zt::kFloat)).cuda();
+    dst.copy_(src);
+    auto dst_h = dst.cpu();
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(dst_h.data_ptr<float>()[i], 2.5f);
+    }
+}
+
 #endif  // BUILD_CUDA_MODULE

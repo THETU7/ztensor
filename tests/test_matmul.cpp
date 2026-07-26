@@ -351,3 +351,300 @@ TEST(MatMul, FreeFunctions) {
     auto c_addmm = zt::addmm(zt::ones({2, 4}, zt::dtype(zt::kFloat)), a, b);
     EXPECT_FLOAT_EQ(c_addmm.data_ptr<float>()[0], 21.F);
 }
+
+// ===========================================================================
+// Canonical matmul shape matrix (PyTorch sample_inputs_matmul).
+//
+// Every shape pair the spec encodes: vector·vector (dot), matvec, vecmat,
+// 2D·2D, empty-contraction, batched·non-batched, batch-broadcast, explicit
+// 4D·4D, batched-matvec/vecmat, batched-empty, (B,...)·(1,...). Each is
+// checked against ref_mm on the relevant 2D slice.
+// ===========================================================================
+namespace {
+
+// Build a flat float vector 0..n-1 (matches arange so the host and reference
+// tensors hold identical values).
+std::vector<float> iota(int n) {
+    std::vector<float> v(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) v[i] = static_cast<float>(i);
+    return v;
+}
+
+}  // namespace
+
+TEST(MatMulShapeMatrix, VecVecDot) {
+    // (L,) @ (L,) -> 0-d scalar.
+    const int L = 4;
+    auto a = zt::arange(0.0, L, 1.0, zt::dtype(zt::kFloat));
+    auto b = zt::arange(0.0, L, 1.0, zt::dtype(zt::kFloat));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 0);
+    ASSERT_EQ(c.numel(), 1);
+    float expected = 0;
+    for (int i = 0; i < L; ++i) expected += static_cast<float>(i * i);
+    EXPECT_FLOAT_EQ(c.item<float>(), expected);
+}
+
+TEST(MatMulShapeMatrix, MatVec) {
+    // (M, N) @ (N,) -> (M,)
+    const int M = 5, N = 3;
+    auto a = zt::arange(0.0, M * N, 1.0, zt::dtype(zt::kFloat)).reshape({M, N});
+    auto b = zt::arange(0.0, N, 1.0, zt::dtype(zt::kFloat));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 1);
+    ASSERT_EQ(c.size(0), M);
+    const auto av = iota(M * N);
+    const auto bv = iota(N);
+    for (int i = 0; i < M; ++i) {
+        float expected = 0;
+        for (int p = 0; p < N; ++p) expected += av[i * N + p] * bv[p];
+        EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], expected);
+    }
+}
+
+TEST(MatMulShapeMatrix, VecMat) {
+    // (M,) @ (M, N) -> (N,)
+    const int M = 5, N = 3;
+    auto a = zt::arange(0.0, M, 1.0, zt::dtype(zt::kFloat));
+    auto b = zt::arange(0.0, M * N, 1.0, zt::dtype(zt::kFloat)).reshape({M, N});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 1);
+    ASSERT_EQ(c.size(0), N);
+    const auto av = iota(M);
+    const auto bv = iota(M * N);
+    for (int j = 0; j < N; ++j) {
+        float expected = 0;
+        for (int p = 0; p < M; ++p) expected += av[p] * bv[p * N + j];
+        EXPECT_FLOAT_EQ(c.data_ptr<float>()[j], expected);
+    }
+}
+
+TEST(MatMulShapeMatrix, EmptyContraction) {
+    // (M, 0) @ (0, N) -> (M, N) all zero (contraction dim has size 0).
+    const int M = 2, N = 3;
+    auto a = zt::zeros({M, 0}, zt::dtype(zt::kFloat));
+    auto b = zt::zeros({0, N}, zt::dtype(zt::kFloat));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 2);
+    ASSERT_EQ(c.size(0), M);
+    ASSERT_EQ(c.size(1), N);
+    ASSERT_EQ(c.numel(), M * N);
+    for (int i = 0; i < M * N; ++i)
+        EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], 0.F);
+}
+
+TEST(MatMulShapeMatrix, BatchedMatvecBroadcast) {
+    // (B, M, N) @ (N,) -> (B, M); the (N,) operand broadcasts over the batch.
+    const int B = 2, M = 2, N = 3;
+    auto a = zt::arange(0.0, B * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B, M, N});
+    auto b = zt::arange(0.0, N, 1.0, zt::dtype(zt::kFloat));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 2);
+    ASSERT_EQ(c.size(0), B);
+    ASSERT_EQ(c.size(1), M);
+    const auto av = iota(B * M * N);
+    const auto bv = iota(N);
+    for (int g = 0; g < B; ++g)
+        for (int i = 0; i < M; ++i) {
+            float expected = 0;
+            for (int p = 0; p < N; ++p)
+                expected += av[g * M * N + i * N + p] * bv[p];
+            EXPECT_FLOAT_EQ(c.data_ptr<float>()[g * M + i], expected);
+        }
+}
+
+TEST(MatMulShapeMatrix, BatchedMatBroadcastOperand) {
+    // (B, M, N) @ (N, P) -> (B, M, P); (N,P) broadcasts over the batch.
+    const int B = 2, M = 2, N = 3, P = 4;
+    auto a = zt::arange(0.0, B * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B, M, N});
+    auto b = zt::arange(0.0, N * P, 1.0, zt::dtype(zt::kFloat)).reshape({N, P});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), B);
+    ASSERT_EQ(c.size(1), M);
+    ASSERT_EQ(c.size(2), P);
+    const auto av = iota(B * M * N);
+    const auto bv = iota(N * P);
+    for (int g = 0; g < B; ++g) {
+        const auto cref =
+            ref_mm<float>(std::vector<float>(av.begin() + g * M * N,
+                                             av.begin() + (g + 1) * M * N),
+                          bv,
+                          M,
+                          N,
+                          P);
+        const float* cp = c.data_ptr<float>() + g * M * P;
+        for (int i = 0; i < M * P; ++i) EXPECT_FLOAT_EQ(cp[i], cref[i]);
+    }
+}
+
+TEST(MatMulShapeMatrix, BatchedEmptyContraction) {
+    // (B, M, 0) @ (0, P) -> (B, M, P) all zero.
+    const int B = 2, M = 2, P = 3;
+    auto a = zt::zeros({B, M, 0}, zt::dtype(zt::kFloat));
+    auto b = zt::zeros({0, P}, zt::dtype(zt::kFloat));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), B);
+    ASSERT_EQ(c.size(1), M);
+    ASSERT_EQ(c.size(2), P);
+    for (int i = 0; i < B * M * P; ++i)
+        EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], 0.F);
+}
+
+TEST(MatMulShapeMatrix, VecBatchedMat) {
+    // (M,) @ (B, M, N) -> (B, N); the (M,) operand broadcasts over the batch.
+    const int B = 2, M = 3, N = 4;
+    auto a = zt::arange(0.0, M, 1.0, zt::dtype(zt::kFloat));
+    auto b = zt::arange(0.0, B * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B, M, N});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 2);
+    ASSERT_EQ(c.size(0), B);
+    ASSERT_EQ(c.size(1), N);
+    const auto av = iota(M);
+    const auto bv = iota(B * M * N);
+    for (int g = 0; g < B; ++g)
+        for (int j = 0; j < N; ++j) {
+            float expected = 0;
+            for (int p = 0; p < M; ++p)
+                expected += av[p] * bv[g * M * N + p * N + j];
+            EXPECT_FLOAT_EQ(c.data_ptr<float>()[g * N + j], expected);
+        }
+}
+
+TEST(MatMulShapeMatrix, Mat2DThenBatched3D) {
+    // (M, N) @ (B, N, P) -> (B, M, P); the (M,N) operand broadcasts.
+    const int B = 2, M = 3, N = 3, P = 4;
+    auto a = zt::arange(0.0, M * N, 1.0, zt::dtype(zt::kFloat)).reshape({M, N});
+    auto b = zt::arange(0.0, B * N * P, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B, N, P});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), B);
+    ASSERT_EQ(c.size(1), M);
+    ASSERT_EQ(c.size(2), P);
+    const auto av = iota(M * N);
+    const auto bv = iota(B * N * P);
+    for (int g = 0; g < B; ++g) {
+        const auto cref =
+            ref_mm<float>(av,
+                          std::vector<float>(bv.begin() + g * N * P,
+                                             bv.begin() + (g + 1) * N * P),
+                          M,
+                          N,
+                          P);
+        const float* cp = c.data_ptr<float>() + g * M * P;
+        for (int i = 0; i < M * P; ++i) EXPECT_FLOAT_EQ(cp[i], cref[i]);
+    }
+}
+
+TEST(MatMulShapeMatrix, ExplicitBatched4D) {
+    // (B0, B1, M, N) @ (B0, B1, N, P) -> (B0, B1, M, P), explicit matching
+    // batch.
+    const int B0 = 2, B1 = 2, M = 3, N = 3, P = 4;
+    auto a = zt::arange(0.0, B0 * B1 * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B0, B1, M, N});
+    auto b = zt::arange(0.0, B0 * B1 * N * P, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B0, B1, N, P});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 4);
+    ASSERT_EQ(c.size(0), B0);
+    ASSERT_EQ(c.size(1), B1);
+    ASSERT_EQ(c.size(2), M);
+    ASSERT_EQ(c.size(3), P);
+    const auto av = iota(B0 * B1 * M * N);
+    const auto bv = iota(B0 * B1 * N * P);
+    for (int g0 = 0; g0 < B0; ++g0)
+        for (int g1 = 0; g1 < B1; ++g1) {
+            const int aoff = (g0 * B1 + g1) * M * N;
+            const int boff = (g0 * B1 + g1) * N * P;
+            const auto cref =
+                ref_mm<float>(std::vector<float>(av.begin() + aoff,
+                                                 av.begin() + aoff + M * N),
+                              std::vector<float>(bv.begin() + boff,
+                                                 bv.begin() + boff + N * P),
+                              M,
+                              N,
+                              P);
+            const float* cp = c.data_ptr<float>() + (g0 * B1 + g1) * M * P;
+            for (int i = 0; i < M * P; ++i) EXPECT_FLOAT_EQ(cp[i], cref[i]);
+        }
+}
+
+TEST(MatMulShapeMatrix, BatchedMatvec4D) {
+    // (B0, B1, M, N) @ (N,) -> (B0, B1, M); batched matvec.
+    const int B0 = 2, B1 = 2, M = 3, N = 3;
+    auto a = zt::arange(0.0, B0 * B1 * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B0, B1, M, N});
+    auto b = zt::arange(0.0, N, 1.0, zt::dtype(zt::kFloat));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), B0);
+    ASSERT_EQ(c.size(1), B1);
+    ASSERT_EQ(c.size(2), M);
+    const auto av = iota(B0 * B1 * M * N);
+    const auto bv = iota(N);
+    for (int g0 = 0; g0 < B0; ++g0)
+        for (int g1 = 0; g1 < B1; ++g1)
+            for (int i = 0; i < M; ++i) {
+                float expected = 0;
+                for (int p = 0; p < N; ++p)
+                    expected += av[((g0 * B1 + g1) * M + i) * N + p] * bv[p];
+                EXPECT_FLOAT_EQ(c.data_ptr<float>()[((g0 * B1 + g1) * M + i)],
+                                expected);
+            }
+}
+
+TEST(MatMulShapeMatrix, BatchedVecmat4D) {
+    // (M,) @ (B0, B1, M, N) -> (B0, B1, N); batched vecmat.
+    const int B0 = 2, B1 = 2, M = 3, N = 4;
+    auto a = zt::arange(0.0, M, 1.0, zt::dtype(zt::kFloat));
+    auto b = zt::arange(0.0, B0 * B1 * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B0, B1, M, N});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), B0);
+    ASSERT_EQ(c.size(1), B1);
+    ASSERT_EQ(c.size(2), N);
+    const auto av = iota(M);
+    const auto bv = iota(B0 * B1 * M * N);
+    for (int g0 = 0; g0 < B0; ++g0)
+        for (int g1 = 0; g1 < B1; ++g1)
+            for (int j = 0; j < N; ++j) {
+                float expected = 0;
+                for (int p = 0; p < M; ++p)
+                    expected += av[p] * bv[((g0 * B1 + g1) * M + p) * N + j];
+                EXPECT_FLOAT_EQ(c.data_ptr<float>()[((g0 * B1 + g1) * N + j)],
+                                expected);
+            }
+}
+
+TEST(MatMulShapeMatrix, BatchBroadcastLeading1) {
+    // (B, M, N) @ (1, N, P) -> (B, M, P); batch dim broadcasts (B,...)·(1,...).
+    const int B = 2, M = 2, N = 3, P = 4;
+    auto a = zt::arange(0.0, B * M * N, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({B, M, N});
+    auto b =
+        zt::arange(0.0, N * P, 1.0, zt::dtype(zt::kFloat)).reshape({1, N, P});
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 3);
+    ASSERT_EQ(c.size(0), B);
+    ASSERT_EQ(c.size(1), M);
+    ASSERT_EQ(c.size(2), P);
+    const auto av = iota(B * M * N);
+    const auto bv = iota(N * P);
+    for (int g = 0; g < B; ++g) {
+        const auto cref =
+            ref_mm<float>(std::vector<float>(av.begin() + g * M * N,
+                                             av.begin() + (g + 1) * M * N),
+                          bv,
+                          M,
+                          N,
+                          P);
+        const float* cp = c.data_ptr<float>() + g * M * P;
+        for (int i = 0; i < M * P; ++i) EXPECT_FLOAT_EQ(cp[i], cref[i]);
+    }
+}

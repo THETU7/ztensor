@@ -20,6 +20,8 @@
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
 #include "ztensor/zt/SmallVector.h"
+#include "ztensor/zt/Tensor.h"
+#include "ztensor/zt/TensorFactories.h"
 #include "ztensor/zt/TensorKey.h"
 #include "ztensor/zt/TensorOptions.h"
 
@@ -112,7 +114,8 @@ TEST(ScalarType, Categorization) {
     EXPECT_EQ(zt::scalarTypeCode(zt::kInt), zt::ScalarTypeCode::Int);
     EXPECT_EQ(zt::scalarTypeCode(zt::kByte), zt::ScalarTypeCode::UInt);
     EXPECT_EQ(zt::scalarTypeCode(zt::kFloat), zt::ScalarTypeCode::Float);
-    EXPECT_EQ(zt::scalarTypeCode(zt::kUndefined), zt::ScalarTypeCode::Undefined);
+    EXPECT_EQ(zt::scalarTypeCode(zt::kUndefined),
+              zt::ScalarTypeCode::Undefined);
 }
 
 // ===========================================================================
@@ -238,6 +241,31 @@ TEST(Device, Comparison) {
     EXPECT_NE(cuda0, cuda1);
 }
 
+// A "current/default" device (index -1) compares equal to any same-type device
+// — the wildcard documented in AGENTS.md ("Device equality treats index -1 as
+// a wildcard"). cuda() (index -1) and to("cuda:0") (index 0) must interoperate.
+TEST(Device, WildcardEquality) {
+    zt::Device cuda_default("cuda");  // index -1
+    zt::Device cuda0("cuda:0");       // index 0
+    zt::Device cuda1("cuda:1");       // index 1
+    EXPECT_EQ(cuda_default, cuda0);
+    EXPECT_EQ(cuda_default, cuda1);
+    EXPECT_EQ(cuda0, cuda_default);  // symmetric
+    // CPU default (index -1) likewise matches an explicit CPU.
+    EXPECT_EQ(zt::Device("cpu"), zt::Device(zt::kCPU));
+}
+
+// Malformed device strings throw std::invalid_argument (Device.cpp parser).
+TEST(Device, StringParseErrors) {
+    EXPECT_THROW(zt::Device(""), std::invalid_argument);
+    EXPECT_THROW(zt::Device("foo"), std::invalid_argument);      // unknown type
+    EXPECT_THROW(zt::Device("cuda:"), std::invalid_argument);    // missing idx
+    EXPECT_THROW(zt::Device("cuda:-1"), std::invalid_argument);  // negative idx
+    EXPECT_THROW(zt::Device("cuda:abc"), std::invalid_argument);  // non-numeric
+    // A valid construction must not throw.
+    EXPECT_NO_THROW(zt::Device("cuda:0"));
+}
+
 // ===========================================================================
 // SmallVector — small-buffer optimization
 // ===========================================================================
@@ -297,7 +325,8 @@ TEST(SmallVector, PopBack) {
 }
 
 TEST(SmallVector, BeyondInlineCapacity) {
-    // Exceeding the inline capacity (4) forces heap allocation; must still work.
+    // Exceeding the inline capacity (4) forces heap allocation; must still
+    // work.
     zt::SmallVector<int, 4> sv;
     for (int i = 0; i < 10; ++i) sv.push_back(i);
     EXPECT_EQ(sv.size(), 10u);
@@ -491,6 +520,25 @@ TEST(TensorKey, SliceWithDefaults) {
     EXPECT_FALSE(s.step.has_value());
 }
 
+// Wrong-mode accessor throws (ZT_CHECK → std::runtime_error). Today's tests
+// only exercise the happy path; these lock the contract.
+TEST(TensorKey, WrongModeAccessorThrows) {
+    zt::TensorKey idx = zt::Index(3);
+    EXPECT_THROW(idx.GetSlice(), std::runtime_error);
+    EXPECT_THROW(idx.GetTensor(), std::runtime_error);
+
+    zt::TensorKey sl = zt::Slice(0, 5);
+    EXPECT_THROW(sl.GetIndex(), std::runtime_error);
+    EXPECT_THROW(sl.GetTensor(), std::runtime_error);
+
+    zt::TensorKey tk =
+        zt::TensorKey::Tensor(zt::ones({2}, zt::dtype(zt::kLong)));
+    EXPECT_THROW(tk.GetIndex(), std::runtime_error);
+    EXPECT_THROW(tk.GetSlice(), std::runtime_error);
+    // Happy path: GetTensor returns the held tensor.
+    EXPECT_NO_THROW(tk.GetTensor());
+}
+
 TEST(SliceSpec, ResolvePositiveStep) {
     // step=2, start defaults to 0, stop defaults to dim_size.
     zt::SliceSpec spec{zt::None, zt::None, 2};
@@ -544,7 +592,8 @@ TEST(TensorOptions, DtypeOverride) {
 }
 
 TEST(TensorOptions, ChainedOverrides) {
-    auto opts = zt::TensorOptions().dtype(zt::kDouble).device(zt::Device("cpu"));
+    auto opts =
+        zt::TensorOptions().dtype(zt::kDouble).device(zt::Device("cpu"));
     EXPECT_EQ(opts.dtype(), zt::kDouble);
     EXPECT_TRUE(opts.device().is_cpu());
 }

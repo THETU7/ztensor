@@ -85,7 +85,7 @@ TEST_F(IndexTest, SliceColumn) {
 
 TEST_F(IndexTest, SliceWithStep) {
     auto v = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kInt));  // [0,1,2,3,4]
-    auto r = v.index({zt::Slice(1, zt::None, 2)});  // [1,3]
+    auto r = v.index({zt::Slice(1, zt::None, 2)});            // [1,3]
     EXPECT_EQ(r.dim(), 1);
     EXPECT_EQ(r.size(0), 2);
     EXPECT_EQ(r.stride(0), 2);
@@ -154,7 +154,8 @@ TEST_F(IndexTest, AdvancedBroadcastTwoTensors) {
     std::vector<int64_t> cols{0, 1, 2};
     auto ridx = zt::from_blob(rows.data(), {2, 1}, zt::dtype(zt::kLong));
     auto cidx = zt::from_blob(cols.data(), {1, 3}, zt::dtype(zt::kLong));
-    auto r = m.index({zt::TensorKey::Tensor(ridx), zt::TensorKey::Tensor(cidx)});
+    auto r =
+        m.index({zt::TensorKey::Tensor(ridx), zt::TensorKey::Tensor(cidx)});
     EXPECT_EQ(r.size(0), 2);
     EXPECT_EQ(r.size(1), 3);
     const auto* p = r.data_ptr<int32_t>();
@@ -168,7 +169,7 @@ TEST_F(IndexTest, AdvancedBroadcastTwoTensors) {
 // ── Boolean mask indexing ────────────────────────────────────────────────
 TEST_F(IndexTest, BooleanMask1D) {
     auto v = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt));  // [0..5]
-    auto mask = v > 2;  // [F,F,F,T,T,T]
+    auto mask = v > 2;                                        // [F,F,F,T,T,T]
     auto r = v.index({zt::TensorKey::Tensor(mask)});
     EXPECT_EQ(r.dim(), 1);
     EXPECT_EQ(r.numel(), 3);
@@ -246,4 +247,107 @@ TEST_F(IndexTest, OperatorBracketTensor) {
     auto r = a[idx];
     EXPECT_EQ(r.size(0), 1);
     EXPECT_EQ(r.data_ptr<int32_t>()[0], 0);
+}
+
+// ===========================================================================
+// Edge cases (PyTorch test_index_put_accumulate_duplicate_indices,
+// test_empty_ndim_index, test_boolean_indexing_onedim). ztensor's
+// index_put_ is non-atomic last-writer-wins (AGENTS.md "Indexing" pitfall),
+// NOT accumulate — the duplicate-index test asserts that contract.
+// ===========================================================================
+
+// ── Duplicate indices: non-atomic scatter (AGENTS.md "Indexing" pitfall) ─
+// The documented contract is "non-atomic, last-writer-wins, NO accumulate":
+// a duplicate index never SUMS its writes. For idx=[0,0,1] the duplicate row
+// 0 receives one of the written values (10 or 20 — the per-implementation
+// write order is not fixed), never the accumulated 30; row 1 deterministically
+// gets 30. We assert the non-accumulation guarantee and the single-write cell.
+TEST_F(IndexTest, DuplicateIndicesNonAccumulating) {
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong));
+    auto vals = zt::full({3, 3}, zt::Scalar(0), zt::dtype(zt::kInt));
+    vals.data_ptr<int32_t>()[0 * 3 + 0] = 10;
+    vals.data_ptr<int32_t>()[1 * 3 + 0] = 20;
+    vals.data_ptr<int32_t>()[2 * 3 + 0] = 30;
+
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    b.index_put_({zt::TensorKey::Tensor(idx)}, vals);
+    const auto* p = b.data_ptr<int32_t>();
+
+    // Row 0: duplicate index, NOT accumulated. Would be 30 under accumulate.
+    const int32_t row0 = p[0 * 3 + 0];
+    EXPECT_TRUE(row0 == 10 || row0 == 20)
+        << "duplicate index must hold one written value (got " << row0 << ")";
+    EXPECT_NE(row0, 30);  // non-accumulation is the load-bearing guarantee
+
+    // Row 1: single write -> deterministic 30.
+    EXPECT_EQ(p[1 * 3 + 0], 30);
+    // Untouched cells remain zero.
+    EXPECT_EQ(p[0 * 3 + 1], 0);
+    EXPECT_EQ(p[1 * 3 + 2], 0);
+}
+
+TEST_F(IndexTest, IndexPutScalarToDuplicate) {
+    // index_put_ with a Scalar value broadcast across the gather shape.
+    // All three selected rows get the same value; duplicate row 0 written twice
+    // (idempotent here since the value is constant).
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong));
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    b.index_put_({zt::TensorKey::Tensor(idx)}, zt::Scalar(7));
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0 * 3 + 0], 7);
+    EXPECT_EQ(p[0 * 3 + 1], 7);
+    EXPECT_EQ(p[1 * 3 + 0], 7);
+    EXPECT_EQ(p[1 * 3 + 2], 7);
+}
+
+// ── Empty index array gather (PyTorch test_empty_ndim_index) ──────────────
+TEST_F(IndexTest, EmptyIndexArrayGather) {
+    // An empty int64 index selects zero rows -> result has a zero-sized dim.
+    auto idx = zt::empty({0}, zt::dtype(zt::kLong));
+    auto r = a.index({zt::TensorKey::Tensor(idx)});
+    ASSERT_EQ(r.dim(), 2);
+    EXPECT_EQ(r.size(0), 0);
+    EXPECT_EQ(r.size(1), 3);
+    EXPECT_EQ(r.numel(), 0);
+}
+
+TEST_F(IndexTest, EmptyIndexPut) {
+    // Scatter into an empty selection touches nothing; base unchanged.
+    auto idx = zt::empty({0}, zt::dtype(zt::kLong));
+    auto vals = zt::empty({0, 3}, zt::dtype(zt::kInt));
+    auto b = a.clone();
+    b.index_put_({zt::TensorKey::Tensor(idx)}, vals);
+    const auto* p = b.data_ptr<int32_t>();
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(p[i], i);  // unchanged
+}
+
+// ── Boolean mask on an all-False mask -> empty gather ─────────────────────
+TEST_F(IndexTest, BoolMaskAllFalseGatherEmpty) {
+    auto mask = zt::zeros({2, 3}, zt::dtype(zt::kBool));
+    auto r = a.index({zt::TensorKey::Tensor(mask)});
+    EXPECT_EQ(r.dim(), 1);
+    EXPECT_EQ(r.numel(), 0);
+}
+
+TEST_F(IndexTest, BoolMaskOnEmptyResultPut) {
+    // index_put_ with an all-False mask writes nothing.
+    auto mask = zt::zeros({2, 3}, zt::dtype(zt::kBool));
+    auto b = a.clone();
+    b.index_put_({zt::TensorKey::Tensor(mask)}, zt::Scalar(99));
+    const auto* p = b.data_ptr<int32_t>();
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(p[i], i);  // unchanged
+}
+
+// ── Value-shape mismatch: the broadcast RHS must match the gather shape ──
+TEST_F(IndexTest, IndexPutValueShapeMismatchThrows) {
+    // idx selects 2 rows of a {2,3} tensor -> gather shape {2,3} (6 elems).
+    // A {2,2} value tensor (4 elems) cannot broadcast onto {2,3}.
+    std::vector<int64_t> sel{0, 1};
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    auto vals = zt::full({2, 2}, zt::Scalar(1), zt::dtype(zt::kInt));
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    EXPECT_THROW(b.index_put_({zt::TensorKey::Tensor(idx)}, vals),
+                 std::runtime_error);
 }

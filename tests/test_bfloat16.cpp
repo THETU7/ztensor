@@ -119,16 +119,16 @@ TEST(BFloat16Test, TensorFill) {
     auto t = zt::empty({4}, zt::dtype(zt::kBFloat16));
     t.fill_(zt::Scalar(zt::BFloat16(5.0f)));
     for (int i = 0; i < 4; ++i) {
-        EXPECT_FLOAT_EQ(static_cast<float>(t.data_ptr<zt::BFloat16>()[i]), 5.0f);
+        EXPECT_FLOAT_EQ(static_cast<float>(t.data_ptr<zt::BFloat16>()[i]),
+                        5.0f);
     }
 }
 
 // ── ScalarType traits ───────────────────────────────────────────────────
 TEST(BFloat16Test, ScalarTypeTraits) {
-    static_assert(
-        std::is_same<zt::ScalarTypeToCppType<zt::kBFloat16>::type,
-                     zt::BFloat16>::value,
-        "");
+    static_assert(std::is_same<zt::ScalarTypeToCppType<zt::kBFloat16>::type,
+                               zt::BFloat16>::value,
+                  "");
     EXPECT_EQ(zt::CppTypeToScalarType<zt::BFloat16>::value, zt::kBFloat16);
     EXPECT_TRUE(zt::isFloatingType(zt::kBFloat16));
     EXPECT_TRUE(zt::isSignedType(zt::kBFloat16));
@@ -138,9 +138,93 @@ TEST(BFloat16Test, ScalarTypeTraits) {
 
 // ── Reduction ───────────────────────────────────────────────────────────
 TEST(BFloat16Test, Reduction) {
-    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0f)),
-                      zt::dtype(zt::kBFloat16));
+    auto a = zt::full(
+        {2, 3}, zt::Scalar(zt::BFloat16(2.0f)), zt::dtype(zt::kBFloat16));
     auto s = a.sum();
     EXPECT_EQ(s.scalar_type(), zt::kBFloat16);
     EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::BFloat16>()), 12.0f);
+}
+
+// ===========================================================================
+// Parity suite — mirrors the Half tests not yet covered for BFloat16.
+// BF16's narrower mantissa (7 bits vs Half's 10) means we use loose tolerances
+// where exact representation isn't guaranteed.
+// ===========================================================================
+
+// ── Compound assignment ─────────────────────────────────────────────────
+TEST(BFloat16Test, CompoundAssignment) {
+    zt::BFloat16 a(1.0f);
+    a += zt::BFloat16(2.0f);
+    EXPECT_EQ(static_cast<float>(a), 3.0f);
+    a -= zt::BFloat16(1.0f);
+    EXPECT_EQ(static_cast<float>(a), 2.0f);
+    a *= zt::BFloat16(3.0f);
+    EXPECT_EQ(static_cast<float>(a), 6.0f);
+    a /= zt::BFloat16(2.0f);
+    EXPECT_EQ(static_cast<float>(a), 3.0f);
+}
+
+// ── Tensor negation ─────────────────────────────────────────────────────
+TEST(BFloat16Test, TensorNegate) {
+    auto a =
+        zt::full({4}, zt::Scalar(zt::BFloat16(1.5f)), zt::dtype(zt::kBFloat16));
+    auto b = a.neg();
+    EXPECT_EQ(b.scalar_type(), zt::kBFloat16);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(b.data_ptr<zt::BFloat16>()[i]),
+                        -1.5f);
+    }
+}
+
+// ── Type promotion: BF16 + Float -> Float ───────────────────────────────
+TEST(BFloat16Test, PromotionBF16PlusFloat) {
+    auto a = zt::ones({4}, zt::dtype(zt::kBFloat16));
+    auto b = zt::ones({4}, zt::dtype(zt::kFloat));
+    auto c = a.add(b);
+    EXPECT_EQ(c.scalar_type(), zt::kFloat);
+}
+
+// ── Copy with cast: both directions ─────────────────────────────────────
+TEST(BFloat16Test, CopyBF16ToFloat) {
+    auto src =
+        zt::full({4}, zt::Scalar(zt::BFloat16(2.5f)), zt::dtype(zt::kBFloat16));
+    auto dst = zt::empty({4}, zt::dtype(zt::kFloat));
+    dst.copy_(src);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(dst.data_ptr<float>()[i], 2.5f);
+    }
+}
+
+TEST(BFloat16Test, CopyFloatToBF16) {
+    auto src = zt::full({4}, zt::Scalar(3.0f), zt::dtype(zt::kFloat));
+    auto dst = zt::empty({4}, zt::dtype(zt::kBFloat16));
+    dst.copy_(src);
+    for (int i = 0; i < 4; ++i) {
+        // 3.0 is exactly representable in BF16.
+        EXPECT_FLOAT_EQ(static_cast<float>(dst.data_ptr<zt::BFloat16>()[i]),
+                        3.0f);
+    }
+}
+
+// ── Reduction min/max (only sum was covered) ────────────────────────────
+TEST(BFloat16Test, ReductionMinMax) {
+    auto a = zt::full(
+        {2, 3}, zt::Scalar(zt::BFloat16(2.0f)), zt::dtype(zt::kBFloat16));
+    auto mn = a.min();
+    EXPECT_FLOAT_EQ(static_cast<float>(mn.item<zt::BFloat16>()), 2.0f);
+    auto mx = a.max();
+    EXPECT_FLOAT_EQ(static_cast<float>(mx.item<zt::BFloat16>()), 2.0f);
+}
+
+// ── Comparison to Bool ──────────────────────────────────────────────────
+TEST(BFloat16Test, ComparisonToBool) {
+    auto a =
+        zt::full({3}, zt::Scalar(zt::BFloat16(1.0f)), zt::dtype(zt::kBFloat16));
+    auto b =
+        zt::full({3}, zt::Scalar(zt::BFloat16(2.0f)), zt::dtype(zt::kBFloat16));
+    auto lt = a.lt(b);
+    EXPECT_EQ(lt.scalar_type(), zt::kBool);
+    EXPECT_TRUE(lt.data_ptr<bool>()[0]);
+    auto eq = a.eq(b);
+    EXPECT_FALSE(eq.data_ptr<bool>()[0]);
 }

@@ -10,6 +10,7 @@
 #   test_main.cpp          — shared main() (Logger::Init + RUN_ALL_TESTS)
 #   test_core_types.cpp    — ScalarType, Device, SmallVector, ArrayRef, Scalar,
 #                             TensorKey, TensorOptions
+#   test_blob.cpp          — Blob: ownership modes, counting deleter
 #   test_tensor_creation.cpp — factories: empty, zeros, ones, full, eye, arange,
 #                               from_blob, *_like
 #   test_tensor_views.cpp  — view, reshape, transpose, permute, squeeze,
@@ -32,6 +33,7 @@ find_package(GTest CONFIG REQUIRED)
 set(ZT_TEST_SOURCES
     test_main.cpp
     test_core_types.cpp
+    test_blob.cpp
     test_tensor_creation.cpp
     test_tensor_views.cpp
     test_tensor_copy.cpp

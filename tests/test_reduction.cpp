@@ -2,9 +2,12 @@
 //
 // Unit tests for reduction operations:
 //   sum, mean, max, min — full (all axes) and per-axis
-//   keepdim, negative dim indexing, non-contiguous input, float dtype preservation
+//   keepdim, negative dim indexing, non-contiguous input, float dtype
+//   preservation
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
@@ -199,4 +202,136 @@ TEST(ReductionAcceptance, OnesAddOnesSum) {
                            .sum();
     EXPECT_EQ(total.dim(), 0);
     EXPECT_FLOAT_EQ(total.item<float>(), 32.0f);
+}
+
+// ===========================================================================
+// keepdim parity — today only Sum has a keepdim test; exercise the other ops.
+// PyTorch test_reductions.py::test_dim_single_keepdim is the canonical case.
+// ===========================================================================
+TEST_F(ReductionTest, MeanKeepDim) {
+    // mean over dim 0 with keepdim: shape {2,3} -> {1,3}.
+    auto m = a.mean({0}, /*keepdim=*/true);
+    ASSERT_EQ(m.dim(), 2);
+    EXPECT_EQ(m.size(0), 1);
+    EXPECT_EQ(m.size(1), 3);
+    EXPECT_EQ(m.scalar_type(), zt::kFloat);
+    EXPECT_FLOAT_EQ(m.data_ptr<float>()[0], 1.5f);  // (0+3)/2
+    EXPECT_FLOAT_EQ(m.data_ptr<float>()[1], 2.5f);  // (1+4)/2
+    EXPECT_FLOAT_EQ(m.data_ptr<float>()[2], 3.5f);  // (2+5)/2
+}
+
+TEST_F(ReductionTest, MaxKeepDim) {
+    auto mx = a.max({1}, /*keepdim=*/true);  // row max -> {2,1}
+    ASSERT_EQ(mx.dim(), 2);
+    EXPECT_EQ(mx.size(0), 2);
+    EXPECT_EQ(mx.size(1), 1);
+    EXPECT_EQ(mx.scalar_type(), zt::kInt);
+    EXPECT_EQ(mx.data_ptr<int32_t>()[0], 2);
+    EXPECT_EQ(mx.data_ptr<int32_t>()[1], 5);
+}
+
+TEST_F(ReductionTest, MinKeepDim) {
+    auto mn = a.min({0}, /*keepdim=*/true);  // column min -> {1,3}
+    ASSERT_EQ(mn.dim(), 2);
+    EXPECT_EQ(mn.size(0), 1);
+    EXPECT_EQ(mn.size(1), 3);
+    EXPECT_EQ(mn.data_ptr<int32_t>()[0], 0);
+    EXPECT_EQ(mn.data_ptr<int32_t>()[1], 1);
+    EXPECT_EQ(mn.data_ptr<int32_t>()[2], 2);
+}
+
+TEST_F(ReductionTest, MultiAxisKeepDim) {
+    // sum over {0,1} of {2,3} with keepdim -> {1,1}.
+    auto s = a.sum({0, 1}, /*keepdim=*/true);
+    ASSERT_EQ(s.dim(), 2);
+    EXPECT_EQ(s.size(0), 1);
+    EXPECT_EQ(s.size(1), 1);
+    EXPECT_EQ(s.item<int32_t>(), 15);
+}
+
+TEST_F(ReductionTest, MultiAxisUnsorted) {
+    // PyTorch test_dim_multi_unsorted: {1,0} must equal {0,1}.
+    auto s01 = a.sum({0, 1});
+    auto s10 = a.sum({1, 0});
+    ASSERT_EQ(s01.dim(), 0);
+    ASSERT_EQ(s10.dim(), 0);
+    EXPECT_EQ(s01.item<int32_t>(), s10.item<int32_t>());
+}
+
+// ===========================================================================
+// Error paths (PyTorch test_dim_offbounds / test_dim_multi_duplicate).
+// ===========================================================================
+TEST_F(ReductionTest, DuplicateDimThrows) {
+    EXPECT_THROW(a.sum({0, 0}), std::runtime_error);
+    EXPECT_THROW(a.sum({1, 1}), std::runtime_error);
+}
+
+TEST_F(ReductionTest, DimOutOfBoundsThrows) {
+    // dim == ndim is one-past-the-end (valid dims are 0..ndim-1).
+    EXPECT_THROW(a.sum({2}), std::runtime_error);
+    // negative out of range: for a 2-D tensor, valid negatives are -1,-2.
+    EXPECT_THROW(a.sum({-3}), std::runtime_error);
+}
+
+TEST_F(ReductionTest, DimNdimBoundary) {
+    // dim == ndim-1 (last) and dim == -(ndim) (first) are both legal.
+    EXPECT_NO_THROW(a.sum({a.dim() - 1}));
+    EXPECT_NO_THROW(a.sum({-a.dim()}));
+}
+
+// ===========================================================================
+// Empty-tensor reduction (PyTorch test_dim_empty). Only sum/mean are defined
+// on an empty reduction set (sum=0, mean=NaN); min/max of an empty set is
+// undefined, so we restrict to sum/mean here.
+// ===========================================================================
+TEST(ReductionEdgeCases, EmptySumDim) {
+    auto t = zt::zeros({3, 0}, zt::dtype(zt::kFloat));
+    auto s = t.sum(1);  // each row contributes nothing -> {3} all zero
+    ASSERT_EQ(s.dim(), 1);
+    ASSERT_EQ(s.size(0), 3);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(s.data_ptr<float>()[i], 0.F);
+}
+
+TEST(ReductionEdgeCases, EmptySumFull) {
+    auto t = zt::zeros({0, 4}, zt::dtype(zt::kFloat));
+    auto s = t.sum();  // empty set -> 0
+    ASSERT_EQ(s.dim(), 0);
+    EXPECT_FLOAT_EQ(s.item<float>(), 0.F);
+}
+
+// ===========================================================================
+// Integer-promotion: sum/min/max preserve the input dtype; mean of an integer
+// tensor upcasts to Float (matches PyTorch's default accdtype rules).
+// ===========================================================================
+TEST(ReductionEdgeCases, IntegerDtypePreserved) {
+    auto t = zt::full({2, 2}, zt::Scalar(3), zt::dtype(zt::kLong));
+    EXPECT_EQ(t.sum().scalar_type(), zt::kLong);
+    EXPECT_EQ(t.max().scalar_type(), zt::kLong);
+    EXPECT_EQ(t.min().scalar_type(), zt::kLong);
+}
+
+TEST(ReductionEdgeCases, IntegerMeanPromotesToFloat) {
+    auto t = zt::full({2, 2}, zt::Scalar(3), zt::dtype(zt::kInt));
+    auto m = t.mean();
+    EXPECT_EQ(m.scalar_type(), zt::kFloat);
+    EXPECT_FLOAT_EQ(m.item<float>(), 3.0f);
+}
+
+// ===========================================================================
+// Inf-aware min/max (PyTorch test_max_with_inf / test_min_with_inf).
+// ===========================================================================
+TEST(ReductionEdgeCases, MaxWithInf) {
+    float inf = std::numeric_limits<float>::infinity();
+    auto t = zt::full({3}, inf, zt::dtype(zt::kFloat));
+    t.data_ptr<float>()[1] = 1.0f;
+    EXPECT_TRUE(std::isinf(t.max().item<float>()));
+    EXPECT_GT(t.max().item<float>(), 0.F);  // +inf, not -inf
+}
+
+TEST(ReductionEdgeCases, MinWithNegInf) {
+    float ninf = -std::numeric_limits<float>::infinity();
+    auto t = zt::full({3}, ninf, zt::dtype(zt::kFloat));
+    t.data_ptr<float>()[1] = 1.0f;
+    EXPECT_TRUE(std::isinf(t.min().item<float>()));
+    EXPECT_LT(t.min().item<float>(), 0.F);  // -inf, not +inf
 }

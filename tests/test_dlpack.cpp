@@ -43,8 +43,13 @@ TEST(DLPackTest, RoundTripContiguous) {
 // ── dtype preservation ───────────────────────────────────────────────────
 
 TEST(DLPackTest, DtypePreservation) {
-    auto types = {zt::kFloat, zt::kDouble, zt::kLong, zt::kInt,
-                  zt::kByte, zt::kChar, zt::kBool};
+    auto types = {zt::kFloat,
+                  zt::kDouble,
+                  zt::kLong,
+                  zt::kInt,
+                  zt::kByte,
+                  zt::kChar,
+                  zt::kBool};
     for (auto dt : types) {
         auto orig = zt::ones({3}, zt::TensorOptions().dtype(dt));
         auto* dlmt = orig.ToDLPack();
@@ -109,6 +114,47 @@ TEST(DLPackTest, DeleterCalledOnce) {
     }
     // If we reach here without double-free, the test passes.
     SUCCEED();
+}
+
+// Stronger variant: install a COUNTING deleter on a foreign DLManagedTensor
+// and assert it fires exactly once when the consuming zt::Tensor is destroyed.
+// The deleter is invoked via the Blob wrapper ztensor builds in FromDLPack
+// (Tensor.cpp:1575). This is the LichtFeld-style counted-deleter pattern.
+TEST(DLPackTest, ForeignDeleterInvokedExactlyOnce) {
+    static int deleter_calls;
+    deleter_calls = 0;
+    auto data = std::vector<float>(4, 1.0f);
+
+    DLManagedTensorVersioned dlmt{};
+    dlmt.version.major = 1;
+    dlmt.version.minor = 0;
+    dlmt.dl_tensor.data = data.data();
+    dlmt.dl_tensor.device.device_type = kDLCPU;
+    dlmt.dl_tensor.device.device_id = 0;
+    dlmt.dl_tensor.ndim = 1;
+    dlmt.dl_tensor.dtype.code = kDLFloat;
+    dlmt.dl_tensor.dtype.bits = 32;
+    dlmt.dl_tensor.dtype.lanes = 1;
+    static int64_t shape[1] = {4};
+    static int64_t strides[1] = {1};
+    dlmt.dl_tensor.shape = shape;
+    dlmt.dl_tensor.strides = strides;
+    dlmt.dl_tensor.byte_offset = 0;
+    dlmt.manager_ctx = nullptr;
+    dlmt.deleter = [](DLManagedTensorVersioned* self) {
+        ++deleter_calls;
+        (void)self;
+    };
+
+    EXPECT_EQ(deleter_calls, 0);
+    {
+        auto t = zt::Tensor::FromDLPack(&dlmt);
+        EXPECT_EQ(t.numel(), 4);
+        EXPECT_EQ(deleter_calls, 0);  // still alive
+    }
+    // The consuming Tensor dropped -> the Blob deleter fired the DLPack deleter
+    // exactly once.
+    EXPECT_EQ(deleter_calls, 1);
 }
 
 // ── v0 compat round-trip ─────────────────────────────────────────────────
