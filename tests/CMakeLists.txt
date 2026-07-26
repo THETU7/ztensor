@@ -5,11 +5,46 @@
 # via find_package (CONFIG); we deliberately do NOT FetchContent/vendor gtest.
 # `gtest_discover_tests` registers each TEST() as its own ctest entry, so a
 # failure is reported at the case granularity.
+#
+# Test source files are organized by module:
+#   test_main.cpp          — shared main() (Logger::Init + RUN_ALL_TESTS)
+#   test_core_types.cpp    — ScalarType, Device, SmallVector, ArrayRef, Scalar,
+#                             TensorKey, TensorOptions
+#   test_tensor_creation.cpp — factories: empty, zeros, ones, full, eye, arange,
+#                               from_blob, *_like
+#   test_tensor_views.cpp  — view, reshape, transpose, permute, squeeze,
+#                             unsqueeze, flatten, slice, expand
+#   test_tensor_copy.cpp   — clone, copy_, to()
+#   test_tensor_assignment.cpp — lvalue shallow, move, rvalue deep, default ctor
+#   test_element_wise.cpp  — BinaryEW (+-*/), UnaryEW (neg), comparisons (== !=
+#                             < <= > >=), broadcasting, type promotion, inplace
+#   test_reduction.cpp     — sum, mean, max, min (full + per-axis, keepdim)
+#   test_index.cpp         — basic indexing (int, slice, mixed), advanced
+#                             (int64 tensor, boolean mask, broadcast),
+#                             index_put_, operator[]
+#   test_half.cpp          — Half (float16) type: conversion, arithmetic, tensor
+#   test_bfloat16.cpp      — BFloat16 type: conversion, arithmetic, tensor
+#   test_cuda.cpp          — CUDA backend (only compiled with BUILD_CUDA_MODULE)
 # ----------------------------------------------------------------------------
 
 find_package(GTest CONFIG REQUIRED)
 
-add_executable(zt_sanity_test sanity_test.cpp)
+set(ZT_TEST_SOURCES
+    test_main.cpp
+    test_core_types.cpp
+    test_tensor_creation.cpp
+    test_tensor_views.cpp
+    test_tensor_copy.cpp
+    test_tensor_assignment.cpp
+    test_element_wise.cpp
+    test_reduction.cpp
+    test_index.cpp
+    test_half.cpp
+    test_bfloat16.cpp
+    test_cuda.cpp
+)
+
+add_executable(zt_sanity_test ${ZT_TEST_SOURCES})
 target_link_libraries(zt_sanity_test PRIVATE zt::ztensor GTest::gtest)
 zt_target_set_warnings(zt_sanity_test)
 

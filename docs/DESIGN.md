@@ -249,8 +249,7 @@ namespace zt {
 // 首期支持的类型子集（仿 PyTorch c10/core/ScalarType.h）
 enum class ScalarType : int8_t {
     Undefined, Byte, Char, Short, Int, Long,
-    Half, Float, Double, Bool,
-    // BFloat16 留二期
+    Half, BFloat16, Float, Double, Bool,
 };
 constexpr ScalarType kByte, kChar, ..., kBool;   // 每个值一个常量
 
@@ -464,7 +463,7 @@ inline Tensor operator+(const Scalar& x, const Tensor& y) { return y.add(x); }
 | 形状操作 | `contiguous view reshape permute transpose transpose() squeeze unsqueeze expand broadcast_to flatten slice clone` | 仅 shape 计算（不碰数据），CPU/CUDA 通用 |
 | 规约 | `sum mean max min`（含 `IntArrayRef dims, bool keepdim`） | CPU + CUDA |
 
-**留二期**：matmul/mm/addmm（需 cuBLAS/Eigen）、indexing（高级索引）、rand/arange 的随机数实现细节、Half/BFloat16。
+**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）。**留二期**：matmul/mm/addmm（需 cuBLAS/Eigen）、rand/arange 的随机数实现细节。
 
 ---
 
@@ -517,8 +516,19 @@ ztensor/
 │   │   └── TensorFactories.cpp        # empty/zeros/ones/full/arange/eye/like/from_blob
 │   └── utility/
 │       └── Log.cpp                    # Logger 实现
-├── tests/                             # GoogleTest（gtest 已在期 3 落地，单文件 sanity_test.cpp）
-│   └── sanity_test.cpp                # 实际文件；规划期的 test_{tensor,factory,kernel}.cpp 未采用
+├── tests/                             # GoogleTest（223 个用例，按模块拆分 12 个 .cpp）
+│   ├── test_main.cpp                # 共享入口点（Logger::Init + RUN_ALL_TESTS）
+│   ├── test_core_types.cpp          # ScalarType / Device / SmallVector / ArrayRef / Scalar / TensorKey / TensorOptions
+│   ├── test_tensor_creation.cpp     # 工厂：empty/zeros/ones/full/eye/arange/from_blob/*_like
+│   ├── test_tensor_views.cpp        # 形状操作：view/reshape/transpose/squeeze/unsqueeze/permute/flatten/slice/expand
+│   ├── test_tensor_copy.cpp         # 拷贝/转换：clone/copy_/to()
+│   ├── test_tensor_assignment.cpp   # 赋值语义：浅拷贝/移动/右值深拷贝
+│   ├── test_element_wise.cpp        # 逐元素：加减乘除/取反/比较/广播/类型提升/原地操作
+│   ├── test_reduction.cpp           # 规约：sum/mean/max/min（全规约+逐轴+keepdim）
+│   ├── test_index.cpp               # 索引：基础(int+slice)+高级(tensor+bool)+index_put_+operator[]
+│   ├── test_half.cpp                # Half（float16）：转换/算术/张量操作/规约
+│   ├── test_bfloat16.cpp            # BFloat16：转换/算术/张量操作/规约
+│   └── test_cuda.cpp                # CUDA 后端（仅 BUILD_CUDA_MODULE 时编译）
 ├── examples/
 │   └── basic.cpp
 ├── cmake/
@@ -726,7 +736,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 - [x] 索引（`operator[]`、高级索引、`TensorKey`）—— 见本节"索引子项实现说明"
 - [ ] matmul / mm / addmm —— 见 §8.5.A
-- [ ] Half / BFloat16 —— 见 §8.5.B
+- [x] Half / BFloat16 —— 见 §8.5.B（✅ 已实现）
 - [ ] `rand` / 随机数引擎 —— 见 §8.5.C
 - [ ] DLPack 互操作 —— 见 §8.5.D
 - [ ] `MemoryManagerCached`（CUDA 内存池）—— 见 §8.5.E
@@ -765,7 +775,8 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | **实现要点** | ① Half：5 位指数 + 10 位尾数 + 1 符号；float→half 用 FPU round-to-nearest-even（或位截断）；参考 PyTorch `Half::from_bits`/`to_bits` + 软浮点回退（CUDA 用 `__half` 原生）。② BFloat16：8 位指数 + 7 位尾数（截断 float 的尾数）；转换即 float 字节的取上 16 位 + round。③ **不**做完整软浮点运算：CPU 上 `a+b` 实际是 `(float)a + (float)b` 再 round 回（与 PyTorch 一致，简单且够用；CUDA 用原生 `__half` 算术走硬件）。④ `promoteTypes(Half, Float)=Float`，`promoteTypes(Half, BFloat16)=Float`（NumPy 式避免歧义）。⑤ `-Werror` 下注意 `__attribute__((packed))`/匿名 struct 的窄化，clang 优先验证。 |
 | **CMake** | 无新增（纯头文件类型，编入现有 TU）。`_zt_public_headers` 加 `Half.h`、`BFloat16.h`。 |
 | **风险** | ① 位运算精度 bug（round-to-nearest-even 实现），需对照 NumPy `float16`/`bfloat16`（`tensorflow`/`jax`）逐值测。② CUDA `__half` 与自研 `Half` 的二进制兼容（必须同为 16-bit little-endian 位布局，`memcpy` 可互转）。③ `-Wswitch` 下的 `ScalarType` 全覆盖（`elementSize`/`canCast`/`promoteTypes`/`scalarTypeCode` 所有 `switch` 都要加 Half/BFloat16 case，否则 `-Werror`）。④ UBSan 下 union/位 reinterpret 要用 `memcpy` 而非 `*reinterpret_cast`。 |
-| **验收** | `tests/sanity_test.cpp` 新增 `HalfTest.*`：float↔half 往返精度（1.0、0.5、0.1、1e-3 的相对误差 < 1e-3）；`ones({4},kHalf).add(...)` dtype 推断；`Half→Float` 升格算术；CUDA 上 `__half` kernel 跑通。`BFloat16Test.*` 同。CPU/CUDA/GCC + UBSan 全绿。 |
+| **验收** | `tests/test_half.cpp`（`HalfTest.*`，19 项）与 `tests/test_bfloat16.cpp`（`BFloat16Test.*`，12 项）：float↔half 往返精度（1.0、0.5、0.1、1e-3 的相对误差 < 1e-3）；`ones({4},kHalf).add(...)` dtype 推断；`Half→Float` 升格算术；`fill_`/`neg`/`sum`/`min`/`max` 覆盖；CUDA 上 `__half`/`__nv_bfloat16` kernel 跑通（见 `test_cuda.cpp` `CudaHalf.*`/`CudaBFloat16.*`）。CPU/CUDA/GCC + UBSan 全绿。 |
+| **实现偏差** | ① CPU `Half`/`BFloat16` 算术走 `(float)a OP (float)b` 再 round 回（与 PyTorch 一致，无完整软浮点库）。② CUDA 路径用原生 `__half`/`__nv_bfloat16` 内建类型和硬件算术。③ `Half.h`/`BFloat16.h` 各自实现 `std::numeric_limits` 特化、完整的比较运算符（`==`/`!=`/`<`/`<=`/`>`/`>=`）及复合赋值（`+=`/`-=`/`*=`/`/=`）。④ 已集成进 `ScalarType`、`Scalar`、`Dispatch.h`、`BinaryEW`、`UnaryEW`、`Fill`、`Copy`（含跨 dtype cast）、`Reduction` 全链路。⑤ CUDA `Half` 的 `fill_`/`sum`/`min`/`max`/`copy_`（含跨设备 Half→Float/Float→Half cast）均通过测试。 |
 
 #### §8.5.C — rand / 随机数引擎
 
@@ -861,14 +872,22 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] CPU + CUDA 双后端，下列全部通过且数值与 NumPy 一致：
       `empty/zeros/ones/full/eye/arange`、`add/sub/mul/div/neg`、`fill_/zero_/copy_`、
       `contiguous/view/reshape/permute/transpose/slice/clone`、`sum/mean/max/min`。
-      （`tests/sanity_test.cpp` 的 `CudaBackend.*` 与 `CudaAcceptance.*` 共 12 项；ON 构建下 41/41、OFF 构建下 29/29 全绿。）
+      （`tests/test_cuda.cpp` 的 `CudaBackend.*` 与 `CudaAcceptance.*` 共 12 项。）
 - [x] CPU↔CUDA `to()`/`copy_()` 正确（含 dtype cast + 跨设备 staging）。
 - [x] `-DBUILD_CUDA_MODULE=OFF` 与 `=ON` 均能编译（clang CXX + g++-15 nvcc 主机编译器）。
 
 期 5 索引完成：
 - [x] `operator[](int64_t|SliceSpec|Tensor)`、`index({TensorKey...})`、`index_put_({TensorKey...}, Tensor|Scalar)` 在 CPU + CUDA 双后端正确，数值与 NumPy 一致。覆盖基础索引（int/slice，零拷贝视图）、高级索引（int64 张量 + 广播 + 与 slice 混合）、布尔掩码（经 NonZero 转 int64）。
-- [x] `tests/sanity_test.cpp` 的 `IndexTest.*`（CPU，12 项）与 `CudaIndex.*`（CUDA，6 项）全绿；ON 构建下 59/59、OFF 构建下 41/41、GCC 构建下 41/41 全绿。
+- [x] `tests/test_index.cpp` 的 `IndexTest.*`（CPU，20 项）与 `tests/test_cuda.cpp` 的 `CudaIndex.*`（CUDA，6 项）全绿。
 - [x] `clang-format --dry-run -Werror` 通过。
+
+期 5 Half/BFloat16 完成：
+- [x] `zt::Half` 与 `zt::BFloat16` 类型：float↔half 往返精度、`std::numeric_limits` 特化、完整算术/比较/复合赋值。
+- [x] 集成进全链路：`ScalarType`、`Scalar`、`Dispatch.h`、`BinaryEW`、`UnaryEW`、`Fill`、`Copy`（含跨 dtype cast）、`Reduction`。
+- [x] `tests/test_half.cpp`（19 项）与 `tests/test_bfloat16.cpp`（12 项）全绿。
+- [x] CUDA 路径：`tests/test_cuda.cpp` 的 `CudaHalf.*`（4 项）与 `CudaBFloat16.*`（2 项），`__half`/`__nv_bfloat16` 原生类型 + copy with cast 跨设备全绿。
+
+当前测试总计：223 项（CPU-only 构建）、~241 项（CUDA 构建）。
 
 ---
 

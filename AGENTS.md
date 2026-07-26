@@ -30,7 +30,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
-| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): matmul (§8.5.A, Eigen+cuBLAS), Half/BFloat16 (§8.5.B, no deps), rand (§8.5.C, Philox), DLPack (§8.5.D), MemoryManagerCached (§8.5.E), Python bindings (§8.5.F, pybind11) |
+| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): matmul (§8.5.A, Eigen+cuBLAS), rand (§8.5.C, Philox), DLPack (§8.5.D), MemoryManagerCached (§8.5.E), Python bindings (§8.5.F, pybind11) |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.
@@ -116,7 +116,19 @@ src/utility/          Log.cpp (spdlog facade)
 src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero (phase 5)
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
 cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report
-tests/sanity_test.cpp   GoogleTest cases (gtest linked via find_package, system install)
+tests/                  GoogleTest suite (gtest linked via find_package, system install)
+tests/test_main.cpp       shared entry point (Logger::Init + RUN_ALL_TESTS)
+tests/test_core_types.cpp ScalarType, Device, SmallVector, ArrayRef, Scalar, TensorKey, TensorOptions
+tests/test_tensor_creation.cpp  factories: empty/zeros/ones/full/eye/arange/from_blob/*_like
+tests/test_tensor_views.cpp     view/reshape/transpose/squeeze/unsqueeze/permute/flatten/slice/expand
+tests/test_tensor_copy.cpp      clone/copy_/to()
+tests/test_tensor_assignment.cpp lvalue shallow, move, rvalue deep
+tests/test_element_wise.cpp     BinaryEW (+-*/), UnaryEW (neg), comparisons, broadcasting, inplace
+tests/test_reduction.cpp        sum/mean/max/min (full + per-axis, keepdim)
+tests/test_index.cpp            basic (int/slice), advanced (tensor/bool), index_put_, operator[]
+tests/test_half.cpp             Half (float16): conversion, arithmetic, tensor ops, reductions
+tests/test_bfloat16.cpp         BFloat16: conversion, arithmetic, tensor ops, reductions
+tests/test_cuda.cpp             CUDA backend (only compiled under BUILD_CUDA_MODULE)
 examples/basic.cpp      phase demo
 docs/DESIGN.md          the spec — read it
 ```
@@ -279,13 +291,41 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
 
 ## Testing
 
-`tests/sanity_test.cpp` is a GoogleTest binary (gtest is pulled in via
+Tests live under `tests/`, split by module into 12 `.cpp` files that all
+compile into a single `zt_sanity_test` binary (GoogleTest, pulled in via
 `find_package(GTest CONFIG REQUIRED)` against the system install — there is
-**no** FetchContent/vendored copy). A custom `main` calls `zt::Logger::Init()`
-before `RUN_ALL_TESTS()`. Add `TEST(Suite, Case)` blocks there for new
-behavior; `gtest_discover_tests` registers each as its own ctest entry. Run
-via `ctest --test-dir build`. Every phase's acceptance test from DESIGN.md
-§8/§11 should be reflected here.
+**no** FetchContent/vendored copy).
+
+`tests/test_main.cpp` provides the custom `main()` that calls
+`zt::Logger::Init()` before `RUN_ALL_TESTS()`; every other file contains
+`TEST(Suite, Case)` blocks for its module. `gtest_discover_tests` registers
+each case as its own ctest entry.
+
+| File | Coverage |
+|---|---|
+| `test_main.cpp` | shared entry point |
+| `test_core_types.cpp` | ScalarType, Device, SmallVector, ArrayRef, Scalar, TensorKey, SliceSpec, TensorOptions |
+| `test_tensor_creation.cpp` | factories: empty, zeros, ones, full, eye, arange, from_blob, `*_like` |
+| `test_tensor_views.cpp` | view, reshape, transpose, permute, squeeze, unsqueeze, flatten, slice, expand |
+| `test_tensor_copy.cpp` | clone, copy_, to() |
+| `test_tensor_assignment.cpp` | shallow lvalue, move, rvalue deep, default ctor |
+| `test_element_wise.cpp` | BinaryEW (+,-,*,/), UnaryEW (neg), comparisons (==,!=,<,<=,>,>=,>=,<=), broadcasting, type promotion, true division, inplace/compound |
+| `test_reduction.cpp` | sum, mean, max, min (full + per-axis), keepdim, negative dim, multi-axis |
+| `test_index.cpp` | basic (int + slice + mixed), advanced (int64 tensor, bool mask, broadcast), index_put_, operator[] |
+| `test_half.cpp` | Half (float16): round-trip, special values, numeric_limits, arithmetic, tensor ops, reductions |
+| `test_bfloat16.cpp` | BFloat16: round-trip, special values, numeric_limits, arithmetic, tensor ops, reductions |
+| `test_cuda.cpp` | CUDA backend (`#ifdef BUILD_CUDA_MODULE`): device transfer, factories, arithmetic, fill, copy cast, reductions, CUDA indexing, CUDA Half/BFloat16 |
+
+Add new tests in the file that matches the module being tested. Run via
+`ctest --test-dir build` or directly with `./build/tests/zt_sanity_test`.
+Every phase's acceptance test from DESIGN.md §8/§11 should have a
+corresponding test case.
+
+To run individual tests or suites:
+```bash
+./build/tests/zt_sanity_test --gtest_filter='TensorCreation.*'
+./build/tests/zt_sanity_test --gtest_filter='ReductionTest.FullSum:IndexTest.*'
+```
 
 ## When extending the library
 
@@ -307,7 +347,8 @@ Before finishing work on a phase:
    around.
 2. `clang-format -i` on all changed sources; `clang-format --dry-run -Werror`
    must pass.
-3. Extend `tests/sanity_test.cpp` to cover the new behavior; `ctest` green.
+3. Extend the matching test file under `tests/` to cover the new behavior;
+   `ctest` green.
 4. Commit with a Conventional Commit message scoped to the area
    (`feat(kernel): ...`).
 5. If the phase is a release milestone, regenerate `CHANGELOG.md` with
