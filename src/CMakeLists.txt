@@ -26,6 +26,16 @@ set(_zt_sources
     core/Blob.cpp
     core/MemoryManager.cpp
     core/Tensor.cpp
+    core/Indexer.cpp
+    core/ParallelFor.cpp
+    kernel/Fill.cpp
+    kernel/FillCPU.cpp
+    kernel/BinaryEW.cpp
+    kernel/BinaryEWCPU.cpp
+    kernel/UnaryEW.cpp
+    kernel/UnaryEWCPU.cpp
+    kernel/Reduction.cpp
+    kernel/ReductionCPU.cpp
     factory/TensorFactories.cpp
     utility/Log.cpp
 )
@@ -43,6 +53,13 @@ target_include_directories(ztensor
 
 # spdlog: consumers of public Log.h also need it -> PUBLIC.
 target_link_libraries(ztensor PUBLIC spdlog::spdlog)
+
+# OpenMP backs the CPU ParallelFor. ParallelFor degrades to serial when it is
+# unavailable, so the find is QUIET and the link conditional.
+find_package(OpenMP QUIET)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(ztensor PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 target_compile_features(ztensor PUBLIC cxx_std_17)
 

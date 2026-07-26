@@ -15,10 +15,17 @@
 #include <sstream>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
+#include "ztensor/zt/TensorFactories.h"
 #include "ztensor/zt/utility/Log.h"
 
 #include "core/MemoryManager.h"
+#include "core/ShapeUtil.h"
+#include "kernel/BinaryEW.h"
+#include "kernel/Fill.h"
+#include "kernel/Reduction.h"
+#include "kernel/UnaryEW.h"
 
 namespace zt {
 namespace {
@@ -79,6 +86,135 @@ Tensor::ShapeVector resolve_view_shape(IntArrayRef view_shape, int64_t numel) {
         out[slot] = numel / known;
     }
     return out;
+}
+
+// ── phase-3 element-wise helpers ────────────────────────────────────────────
+
+// A 0-d tensor holding `s`, placed on `device`, with dtype = s.type(). Feeds a
+// Scalar into the broadcasting BinaryEW path (the Scalar-operand overloads).
+// An empty ShapeVector selects the allocator ctor's 0-d branch (numel == 1).
+Tensor scalar_to_tensor(const Scalar& s, const Device& device) {
+    Tensor t(Tensor::ShapeVector{}, s.type(), device);
+    t.fill_(s);
+    return t;
+}
+
+// Output dtype for an arithmetic BinaryEW. promoteTypes, except Div of two
+// non-floating (integer/bool) operands -> Float (NumPy true division).
+ScalarType arith_out_dtype(kernel::BinaryEWOpCode op,
+                           ScalarType a,
+                           ScalarType b) {
+    if (op == kernel::BinaryEWOpCode::Div && !isFloatingType(a) &&
+        !isFloatingType(b)) {
+        return ScalarType::Float;
+    }
+    return promoteTypes(a, b);
+}
+
+// Broadcasted shape of two tensors as a ShapeVector.
+Tensor::ShapeVector broadcast_shape(const Tensor& a, const Tensor& b) {
+    const auto v = core::BroadcastedShape(a.sizes(), b.sizes());
+    return Tensor::ShapeVector(v.begin(), v.end());
+}
+
+// Run an arithmetic BinaryEW: promote inputs, allocate the broadcast result,
+// dispatch the kernel. The allocator ctor takes a ShapeVector directly (no
+// IntArrayRef conversion needed).
+Tensor binary_arith(const Tensor& self,
+                    const Tensor& other,
+                    kernel::BinaryEWOpCode op) {
+    ZT_CHECK(self.device() == other.device(),
+             "binary op: device mismatch ({} vs {})",
+             self.device().string(),
+             other.device().string());
+    const ScalarType out_dtype =
+        arith_out_dtype(op, self.scalar_type(), other.scalar_type());
+    const Tensor lhs = self.to(out_dtype);
+    const Tensor rhs = other.to(out_dtype);
+    const Tensor::ShapeVector shape = broadcast_shape(lhs, rhs);
+    Tensor out(shape, out_dtype, self.device());
+    kernel::BinaryEW(lhs, rhs, out, op);
+    return out;
+}
+
+// Run a comparison BinaryEW: promote inputs to a common dtype, allocate a Bool
+// broadcast result, dispatch the kernel.
+Tensor binary_cmp(const Tensor& self,
+                  const Tensor& other,
+                  kernel::BinaryEWOpCode op) {
+    ZT_CHECK(self.device() == other.device(),
+             "comparison: device mismatch ({} vs {})",
+             self.device().string(),
+             other.device().string());
+    const ScalarType in_dtype =
+        promoteTypes(self.scalar_type(), other.scalar_type());
+    const Tensor lhs = self.to(in_dtype);
+    const Tensor rhs = other.to(in_dtype);
+    const Tensor::ShapeVector shape = broadcast_shape(lhs, rhs);
+    Tensor out(shape, ScalarType::Bool, self.device());
+    kernel::BinaryEW(lhs, rhs, out, op);
+    return out;
+}
+
+// Run a unary element-wise op (e.g. Neg): same shape & dtype as self.
+Tensor unary_ew(const Tensor& self, kernel::UnaryEWOpCode op) {
+    Tensor out = empty_like(self);
+    kernel::UnaryEW(self, out, op);
+    return out;
+}
+
+// ── phase-3 reduction helpers ───────────────────────────────────────────────
+
+// Wrap user-supplied reduction dims into [0, ndim). ReductionShape wraps them
+// again, but that is idempotent for already-nonnegative values.
+std::vector<int64_t> resolve_reduction_dims(IntArrayRef dims, int64_t ndim) {
+    std::vector<int64_t> out;
+    out.reserve(dims.size());
+    for (const auto d : dims) {
+        out.push_back(wrap_dim(d, ndim));
+    }
+    return out;
+}
+
+// [0, ndim): every axis. Used by the no-arg reductions (full collapse).
+std::vector<int64_t> all_dims(int64_t ndim) {
+    std::vector<int64_t> out(static_cast<std::size_t>(ndim));
+    std::iota(out.begin(), out.end(), int64_t{0});
+    return out;
+}
+
+// Run a reduction: pre-cast src to out_dtype, allocate a keepdim-shaped dst,
+// dispatch the kernel (or copy when nothing is reduced), then squeeze the
+// reduced axes if keepdim=false. The caller picks out_dtype per the rules
+// (sum/min/max preserve the input dtype; mean of an integer tensor is Float,
+// else the input dtype).
+Tensor do_reduction(const Tensor& self,
+                    IntArrayRef dims,
+                    bool keepdim,
+                    ScalarType out_dtype,
+                    kernel::ReductionOpCode op) {
+    const int64_t ndim = self.dim();
+    const std::vector<int64_t> rdims = resolve_reduction_dims(dims, ndim);
+
+    // The kernel's dst must be keepdim-shaped; we squeeze afterwards if asked.
+    const std::vector<int64_t> keep_vec =
+        core::ReductionShape(self.sizes(), IntArrayRef(rdims), true);
+    const Tensor::ShapeVector keep_shape(keep_vec.begin(), keep_vec.end());
+
+    const Tensor src = self.to(out_dtype);
+    Tensor dst(keep_shape, out_dtype, self.device());
+    if (rdims.empty()) {
+        dst.copy_(src);  // no axes to reduce: dtype-cast + copy.
+    } else {
+        kernel::Reduction(src, dst, IntArrayRef(rdims), op);
+    }
+
+    if (keepdim) {
+        return dst;
+    }
+    const std::vector<int64_t> flat_vec =
+        core::ReductionShape(self.sizes(), IntArrayRef(rdims), false);
+    return dst.reshape(flat_vec);
 }
 
 }  // namespace
@@ -587,85 +723,210 @@ Tensor& Tensor::copy_(const Tensor& src, bool /*non_blocking*/) {
 
 Tensor& Tensor::fill_(Scalar v) {
     ZT_CHECK(defined(), "fill_: tensor is undefined");
-    // Dispatch on dtype: cast v and fill element by element (handles strided).
-    const std::size_t esize = element_size();
-    const auto ndim = shape_.size();
-    auto fill_one = [&](void* p) {
-        switch (dtype_) {
-            case ScalarType::Bool:
-                *static_cast<bool*>(p) = v.toBool();
-                break;
-            case ScalarType::Byte:
-                *static_cast<std::uint8_t*>(p) =
-                    static_cast<std::uint8_t>(v.toInt64());
-                break;
-            case ScalarType::Char:
-                *static_cast<std::int8_t*>(p) =
-                    static_cast<std::int8_t>(v.toInt64());
-                break;
-            case ScalarType::Short:
-                *static_cast<std::int16_t*>(p) =
-                    static_cast<std::int16_t>(v.toInt64());
-                break;
-            case ScalarType::Int:
-                *static_cast<std::int32_t*>(p) =
-                    static_cast<std::int32_t>(v.toInt64());
-                break;
-            case ScalarType::Long:
-                *static_cast<std::int64_t*>(p) = v.toInt64();
-                break;
-            case ScalarType::Float:
-                *static_cast<float*>(p) = static_cast<float>(v.toDouble());
-                break;
-            case ScalarType::Double:
-                *static_cast<double*>(p) = v.toDouble();
-                break;
-            default:
-                ZT_LOG_ERROR("fill_: unsupported dtype {}", toString(dtype_));
-        }
-    };
-    if (is_contiguous()) {
-        if (dtype_ == ScalarType::Float) {
-            const float fv = static_cast<float>(v.toDouble());
-            std::fill_n(static_cast<float*>(data_ptr_), numel(), fv);
-        } else if (dtype_ == ScalarType::Long) {
-            const std::int64_t iv = v.toInt64();
-            std::fill_n(static_cast<std::int64_t*>(data_ptr_), numel(), iv);
-        } else {
-            // generic element-wise
-            for (int64_t i = 0; i < numel(); ++i) {
-                fill_one(static_cast<std::uint8_t*>(data_ptr_) + i * esize);
-            }
-        }
-    } else {
-        ShapeVector idx(ndim, 0);
-        while (true) {
-            std::int64_t off = 0;
-            for (std::size_t i = 0; i < ndim; ++i) off += idx[i] * strides_[i];
-            fill_one(static_cast<std::uint8_t*>(data_ptr_) + off * esize);
-            std::size_t i = ndim;
-            while (i-- > 0) {
-                if (++idx[i] < shape_[i]) break;
-                idx[i] = 0;
-            }
-            if (i == static_cast<std::size_t>(-1)) break;
-        }
-    }
+    kernel::Fill(*this, v);
     return *this;
 }
 
 Tensor& Tensor::zero_() {
     ZT_CHECK(defined(), "zero_: tensor is undefined");
-    if (is_contiguous()) {
-        if (data_ptr_ != nullptr) {
-            std::memset(data_ptr_,
-                        0,
-                        static_cast<std::size_t>(numel()) * element_size());
-        }
-    } else {
-        fill_(Scalar(0));
-    }
+    kernel::Fill(*this, Scalar(0));
     return *this;
+}
+
+// ---------------------------------------------------------------------------
+// Element-wise arithmetic + comparisons (phase 3)
+// ---------------------------------------------------------------------------
+
+Tensor Tensor::add(const Tensor& other, const Scalar& alpha) const {
+    // alpha scales `other`: skip the mul when alpha == 1 (the common case).
+    const Tensor rhs = (alpha.toDouble() == 1.0) ? other : other.mul(alpha);
+    return binary_arith(*this, rhs, kernel::BinaryEWOpCode::Add);
+}
+Tensor Tensor::sub(const Tensor& other, const Scalar& alpha) const {
+    const Tensor rhs = (alpha.toDouble() == 1.0) ? other : other.mul(alpha);
+    return binary_arith(*this, rhs, kernel::BinaryEWOpCode::Sub);
+}
+Tensor Tensor::mul(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Mul);
+}
+Tensor Tensor::div(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Div);
+}
+Tensor Tensor::neg() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Neg);
+}
+
+// Scalar-operand overloads: wrap the scalar as a 0-d tensor and reuse the
+// broadcasting Tensor-operand path.
+Tensor Tensor::add(Scalar other, const Scalar& alpha) const {
+    return add(scalar_to_tensor(other, device()), alpha);
+}
+Tensor Tensor::sub(Scalar other, const Scalar& alpha) const {
+    return sub(scalar_to_tensor(other, device()), alpha);
+}
+Tensor Tensor::mul(Scalar other) const {
+    return mul(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::div(Scalar other) const {
+    return div(scalar_to_tensor(other, device()));
+}
+
+// Inplace (Tensor operand): compute out-of-place, then copy_ back. copy_
+// handles the dtype cast when the promoted result is wider than self.
+Tensor& Tensor::add_(const Tensor& other, const Scalar& alpha) {
+    const Tensor rhs = (alpha.toDouble() == 1.0) ? other : other.mul(alpha);
+    const Tensor result = binary_arith(*this, rhs, kernel::BinaryEWOpCode::Add);
+    ZT_CHECK(result.sizes() == sizes(),
+             "add_: broadcast result is incompatible with the inplace target");
+    copy_(result);
+    return *this;
+}
+Tensor& Tensor::sub_(const Tensor& other, const Scalar& alpha) {
+    const Tensor rhs = (alpha.toDouble() == 1.0) ? other : other.mul(alpha);
+    const Tensor result = binary_arith(*this, rhs, kernel::BinaryEWOpCode::Sub);
+    ZT_CHECK(result.sizes() == sizes(),
+             "sub_: broadcast result is incompatible with the inplace target");
+    copy_(result);
+    return *this;
+}
+Tensor& Tensor::mul_(const Tensor& other) {
+    const Tensor result =
+        binary_arith(*this, other, kernel::BinaryEWOpCode::Mul);
+    ZT_CHECK(result.sizes() == sizes(),
+             "mul_: broadcast result is incompatible with the inplace target");
+    copy_(result);
+    return *this;
+}
+Tensor& Tensor::div_(const Tensor& other) {
+    const Tensor result =
+        binary_arith(*this, other, kernel::BinaryEWOpCode::Div);
+    ZT_CHECK(result.sizes() == sizes(),
+             "div_: broadcast result is incompatible with the inplace target");
+    copy_(result);
+    return *this;
+}
+Tensor& Tensor::neg_() {
+    copy_(unary_ew(*this, kernel::UnaryEWOpCode::Neg));
+    return *this;
+}
+
+// Inplace (Scalar operand).
+Tensor& Tensor::add_(Scalar other, const Scalar& alpha) {
+    return add_(scalar_to_tensor(other, device()), alpha);
+}
+Tensor& Tensor::sub_(Scalar other, const Scalar& alpha) {
+    return sub_(scalar_to_tensor(other, device()), alpha);
+}
+Tensor& Tensor::mul_(Scalar other) {
+    return mul_(scalar_to_tensor(other, device()));
+}
+Tensor& Tensor::div_(Scalar other) {
+    return div_(scalar_to_tensor(other, device()));
+}
+
+// Comparisons.
+Tensor Tensor::eq(const Tensor& other) const {
+    return binary_cmp(*this, other, kernel::BinaryEWOpCode::Eq);
+}
+Tensor Tensor::ne(const Tensor& other) const {
+    return binary_cmp(*this, other, kernel::BinaryEWOpCode::Ne);
+}
+Tensor Tensor::lt(const Tensor& other) const {
+    return binary_cmp(*this, other, kernel::BinaryEWOpCode::Lt);
+}
+Tensor Tensor::le(const Tensor& other) const {
+    return binary_cmp(*this, other, kernel::BinaryEWOpCode::Le);
+}
+Tensor Tensor::gt(const Tensor& other) const {
+    return binary_cmp(*this, other, kernel::BinaryEWOpCode::Gt);
+}
+Tensor Tensor::ge(const Tensor& other) const {
+    return binary_cmp(*this, other, kernel::BinaryEWOpCode::Ge);
+}
+
+// Comparison Scalar overloads.
+Tensor Tensor::eq(Scalar other) const {
+    return eq(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::ne(Scalar other) const {
+    return ne(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::lt(Scalar other) const {
+    return lt(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::le(Scalar other) const {
+    return le(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::gt(Scalar other) const {
+    return gt(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::ge(Scalar other) const {
+    return ge(scalar_to_tensor(other, device()));
+}
+
+// Free operator declared in Tensor.h; defined here because it needs
+// scalar_to_tensor (anon-namespace) to build the 0-d numerator.
+Tensor operator/(Scalar a, const Tensor& b) {
+    return binary_arith(
+        scalar_to_tensor(a, b.device()), b, kernel::BinaryEWOpCode::Div);
+}
+
+// ---------------------------------------------------------------------------
+// Reductions
+//
+// Dtype rules (PyTorch/NumPy-friendly): sum/min/max preserve the input dtype;
+// mean of an integer tensor is Float, else the input dtype. The no-arg forms
+// collapse every axis to a 0-d scalar.
+// ---------------------------------------------------------------------------
+
+Tensor Tensor::sum() const {
+    return do_reduction(*this,
+                        IntArrayRef(all_dims(dim())),
+                        /*keepdim=*/false,
+                        scalar_type(),
+                        kernel::ReductionOpCode::Sum);
+}
+Tensor Tensor::mean() const {
+    const ScalarType dt =
+        isFloatingType(scalar_type()) ? scalar_type() : ScalarType::Float;
+    return do_reduction(*this,
+                        IntArrayRef(all_dims(dim())),
+                        /*keepdim=*/false,
+                        dt,
+                        kernel::ReductionOpCode::Mean);
+}
+Tensor Tensor::max() const {
+    return do_reduction(*this,
+                        IntArrayRef(all_dims(dim())),
+                        /*keepdim=*/false,
+                        scalar_type(),
+                        kernel::ReductionOpCode::Max);
+}
+Tensor Tensor::min() const {
+    return do_reduction(*this,
+                        IntArrayRef(all_dims(dim())),
+                        /*keepdim=*/false,
+                        scalar_type(),
+                        kernel::ReductionOpCode::Min);
+}
+
+Tensor Tensor::sum(IntArrayRef dims, bool keepdim) const {
+    return do_reduction(
+        *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Sum);
+}
+Tensor Tensor::mean(IntArrayRef dims, bool keepdim) const {
+    const ScalarType dt =
+        isFloatingType(scalar_type()) ? scalar_type() : ScalarType::Float;
+    return do_reduction(
+        *this, dims, keepdim, dt, kernel::ReductionOpCode::Mean);
+}
+Tensor Tensor::max(IntArrayRef dims, bool keepdim) const {
+    return do_reduction(
+        *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Max);
+}
+Tensor Tensor::min(IntArrayRef dims, bool keepdim) const {
+    return do_reduction(
+        *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Min);
 }
 
 // ---------------------------------------------------------------------------

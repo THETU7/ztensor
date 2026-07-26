@@ -147,6 +147,75 @@ public:
     Tensor& fill_(Scalar v);
     Tensor& zero_();
 
+    // ── element-wise arithmetic (out-of-place) ─────────────────────────────
+    // Dtypes follow PyTorch/NumPy: arithmetic promotes the two operands via
+    // promoteTypes, except `div` of two non-floating (integer/bool) tensors ->
+    // Float (NumPy true division). `other` may be a Tensor (broadcast) or a
+    // Scalar (wrapped as a 0-d tensor). `alpha` scales `other` for add/sub.
+    Tensor add(const Tensor& other, const Scalar& alpha = 1) const;
+    Tensor sub(const Tensor& other, const Scalar& alpha = 1) const;
+    Tensor mul(const Tensor& other) const;
+    Tensor div(const Tensor& other) const;
+    Tensor neg() const;
+    Tensor add(Scalar other, const Scalar& alpha = 1) const;
+    Tensor sub(Scalar other, const Scalar& alpha = 1) const;
+    Tensor mul(Scalar other) const;
+    Tensor div(Scalar other) const;
+
+    // ── element-wise arithmetic (inplace) ──────────────────────────────────
+    // Computed out-of-place into a temporary and copied back (so dtype
+    // promotion + cast are handled by copy_). The broadcast result shape must
+    // match self's shape, else this throws.
+    Tensor& add_(const Tensor& other, const Scalar& alpha = 1);
+    Tensor& sub_(const Tensor& other, const Scalar& alpha = 1);
+    Tensor& mul_(const Tensor& other);
+    Tensor& div_(const Tensor& other);
+    Tensor& neg_();
+    Tensor& add_(Scalar other, const Scalar& alpha = 1);
+    Tensor& sub_(Scalar other, const Scalar& alpha = 1);
+    Tensor& mul_(Scalar other);
+    Tensor& div_(Scalar other);
+
+    // Compound assignment (member: mutates *this, returns *this).
+    Tensor& operator+=(const Tensor& other) { return add_(other); }
+    Tensor& operator-=(const Tensor& other) { return sub_(other); }
+    Tensor& operator*=(const Tensor& other) { return mul_(other); }
+    Tensor& operator/=(const Tensor& other) { return div_(other); }
+    Tensor& operator+=(Scalar other) { return add_(other); }
+    Tensor& operator-=(Scalar other) { return sub_(other); }
+    Tensor& operator*=(Scalar other) { return mul_(other); }
+    Tensor& operator/=(Scalar other) { return div_(other); }
+
+    // ── comparisons (Bool output) ──────────────────────────────────────────
+    // Inputs are promoted to a common dtype, compared element-wise (with
+    // broadcasting), and the result is a Bool tensor.
+    Tensor eq(const Tensor& other) const;
+    Tensor ne(const Tensor& other) const;
+    Tensor lt(const Tensor& other) const;
+    Tensor le(const Tensor& other) const;
+    Tensor gt(const Tensor& other) const;
+    Tensor ge(const Tensor& other) const;
+    Tensor eq(Scalar other) const;
+    Tensor ne(Scalar other) const;
+    Tensor lt(Scalar other) const;
+    Tensor le(Scalar other) const;
+    Tensor gt(Scalar other) const;
+    Tensor ge(Scalar other) const;
+
+    // ── reductions ─────────────────────────────────────────────────────────
+    // Full reduction (all axes) collapses to a 0-d scalar; the `dims` overloads
+    // reduce specific axes. keepdim keeps reduced axes as size 1. Output dtype:
+    // sum/min/max preserve the input dtype; mean of an integer tensor is Float
+    // (else the input dtype).
+    Tensor sum() const;
+    Tensor mean() const;
+    Tensor max() const;
+    Tensor min() const;
+    Tensor sum(IntArrayRef dims, bool keepdim = false) const;
+    Tensor mean(IntArrayRef dims, bool keepdim = false) const;
+    Tensor max(IntArrayRef dims, bool keepdim = false) const;
+    Tensor min(IntArrayRef dims, bool keepdim = false) const;
+
     // ── string repr ────────────────────────────────────────────────────────
     std::string string() const;
 
@@ -182,5 +251,61 @@ T Tensor::item() const {
              toString(CppTypeToScalarType<T>::value));
     return *data_ptr<T>();
 }
+
+// ---------------------------------------------------------------------------
+// Free operators (PyTorch-style triple overloads).
+//
+// `==`/`!=`/`<`/... return a Bool TENSOR (element-wise), matching NumPy/PyTorch
+// — NOT a single bool. Every operator here is a thin delegate to a member
+// method, except `operator/(Scalar, Tensor)`, which needs a 0-d numerator
+// tensor and is therefore declared here but defined out-of-line in Tensor.cpp.
+// ---------------------------------------------------------------------------
+
+// Unary negation.
+inline Tensor operator-(const Tensor& self) { return self.neg(); }
+
+// Arithmetic: Tensor <-> Tensor.
+inline Tensor operator+(const Tensor& a, const Tensor& b) { return a.add(b); }
+inline Tensor operator-(const Tensor& a, const Tensor& b) { return a.sub(b); }
+inline Tensor operator*(const Tensor& a, const Tensor& b) { return a.mul(b); }
+inline Tensor operator/(const Tensor& a, const Tensor& b) { return a.div(b); }
+
+// Arithmetic: Tensor <-> Scalar.
+inline Tensor operator+(const Tensor& a, Scalar b) { return a.add(b); }
+inline Tensor operator-(const Tensor& a, Scalar b) { return a.sub(b); }
+inline Tensor operator*(const Tensor& a, Scalar b) { return a.mul(b); }
+inline Tensor operator/(const Tensor& a, Scalar b) { return a.div(b); }
+
+// Arithmetic: Scalar <-> Tensor (+ and * are commutative; - flips via
+// (-b)+a; / is defined out-of-line below).
+inline Tensor operator+(Scalar a, const Tensor& b) { return b.add(a); }
+inline Tensor operator*(Scalar a, const Tensor& b) { return b.mul(a); }
+inline Tensor operator-(Scalar a, const Tensor& b) { return b.neg().add(a); }
+Tensor operator/(Scalar a, const Tensor& b);  // defined in Tensor.cpp
+
+// Comparisons: Tensor <-> Tensor.
+inline Tensor operator==(const Tensor& a, const Tensor& b) { return a.eq(b); }
+inline Tensor operator!=(const Tensor& a, const Tensor& b) { return a.ne(b); }
+inline Tensor operator<(const Tensor& a, const Tensor& b) { return a.lt(b); }
+inline Tensor operator<=(const Tensor& a, const Tensor& b) { return a.le(b); }
+inline Tensor operator>(const Tensor& a, const Tensor& b) { return a.gt(b); }
+inline Tensor operator>=(const Tensor& a, const Tensor& b) { return a.ge(b); }
+
+// Comparisons: Tensor <-> Scalar.
+inline Tensor operator==(const Tensor& a, Scalar b) { return a.eq(b); }
+inline Tensor operator!=(const Tensor& a, Scalar b) { return a.ne(b); }
+inline Tensor operator<(const Tensor& a, Scalar b) { return a.lt(b); }
+inline Tensor operator<=(const Tensor& a, Scalar b) { return a.le(b); }
+inline Tensor operator>(const Tensor& a, Scalar b) { return a.gt(b); }
+inline Tensor operator>=(const Tensor& a, Scalar b) { return a.ge(b); }
+
+// Comparisons: Scalar <-> Tensor. eq/ne are symmetric; the ordered comparisons
+// reverse (a<b  <=>  b>a, etc.).
+inline Tensor operator==(Scalar a, const Tensor& b) { return b.eq(a); }
+inline Tensor operator!=(Scalar a, const Tensor& b) { return b.ne(a); }
+inline Tensor operator<(Scalar a, const Tensor& b) { return b.gt(a); }
+inline Tensor operator<=(Scalar a, const Tensor& b) { return b.ge(a); }
+inline Tensor operator>(Scalar a, const Tensor& b) { return b.lt(a); }
+inline Tensor operator>=(Scalar a, const Tensor& b) { return b.le(a); }
 
 }  // namespace zt

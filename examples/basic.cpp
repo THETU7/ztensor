@@ -1,8 +1,9 @@
 // examples/basic.cpp
 //
-// Phase-2 smoke example: exercises Tensor creation, views, copy, and the
-// logger. Verifies the DESIGN.md acceptance criterion:
-//   zt::ones({2,3}).view({6}) shares the same Blob and exposes sizes()={6}.
+// Smoke example: exercises Tensor creation, views, copy, the logger, and the
+// phase-3 compute layer (element-wise ops + reductions). Verifies the
+// DESIGN.md acceptance criterion:
+//   zt::ones({4,4}).add(zt::ones({4,4})).sum().item<float>() == 32.
 
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
@@ -58,6 +59,38 @@ int main() {
     auto casted = rs.to(zt::kFloat);
     ZT_LOG_INFO("to(kFloat) = {}", casted.string());
 
-    ZT_LOG_INFO("phase-2 example OK");
+    // ---- phase-3: element-wise arithmetic + broadcasting ----
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+    auto b = a + 10;  // Scalar operand, broadcast.
+    ZT_LOG_INFO("a + 10 = {} [0]={} [5]={}",
+                b.string(),
+                b.data_ptr<int32_t>()[0],
+                b.data_ptr<int32_t>()[5]);
+
+    auto row = zt::full({3}, zt::Scalar(100), zt::dtype(zt::kInt));
+    auto bc = a + row;  // {2,3} + {3} row-broadcast.
+    ZT_LOG_INFO("a + row = {} [0]={} [5]={}",
+                bc.string(),
+                bc.data_ptr<int32_t>()[0],
+                bc.data_ptr<int32_t>()[5]);
+
+    // ---- phase-3: reductions (full + per-axis) ----
+    ZT_LOG_INFO("a.sum()       = {}", a.sum().item<int32_t>());  // 15
+    ZT_LOG_INFO("a.mean()      = {}", a.mean().item<float>());   // 2.5
+    ZT_LOG_INFO("a.max()       = {}", a.max().item<int32_t>());  // 5
+    auto col_sums = a.sum(0);                                    // [3,5,7]
+    ZT_LOG_INFO("a.sum(0)      = {} [{},{},{}]",
+                col_sums.string(),
+                col_sums.data_ptr<int32_t>()[0],
+                col_sums.data_ptr<int32_t>()[1],
+                col_sums.data_ptr<int32_t>()[2]);
+
+    // ---- acceptance: ones({4,4}) + ones({4,4}) summed == 32 ----
+    const auto total = zt::ones({4, 4}, zt::dtype(zt::kFloat))
+                           .add(zt::ones({4, 4}, zt::dtype(zt::kFloat)))
+                           .sum();
+    ZT_LOG_INFO("ones(4,4)+ones(4,4).sum() = {}", total.item<float>());
+
+    ZT_LOG_INFO("phase-3 example OK");
     return 0;
 }
