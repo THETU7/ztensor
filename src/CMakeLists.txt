@@ -69,6 +69,7 @@ if(BUILD_CUDA_MODULE)
         core/CUDAUtils.cu
         core/CUDAStreamContext.cu
         core/CUDAEventPool.cu
+        core/CudaMemoryPool.cu
         core/MemoryManagerCUDA.cu
         kernel/FillCUDA.cu
         kernel/BinaryEWCUDA.cu
