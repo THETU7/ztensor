@@ -23,6 +23,7 @@
 #include "core/MemoryManager.h"
 #include "core/ShapeUtil.h"
 #include "kernel/BinaryEW.h"
+#include "kernel/Copy.h"
 #include "kernel/Fill.h"
 #include "kernel/Reduction.h"
 #include "kernel/UnaryEW.h"
@@ -521,6 +522,10 @@ Tensor Tensor::to(ScalarType dtype, bool copy) const {
     return to(device(), dtype, copy);
 }
 
+Tensor Tensor::to(const Device& target_device, bool copy) const {
+    return to(target_device, dtype_, copy);
+}
+
 Tensor Tensor::to(const Device& target_device,
                   ScalarType target_dtype,
                   bool copy) const {
@@ -573,10 +578,15 @@ Tensor& Tensor::operator=(Scalar v) && {
     return *this;
 }
 
-// Generic strided -> strided copy with element-wise cast. Handles arbitrary
-// strides (broadcast / non-contiguous) and dtype conversions. The actual
-// dispatch is inlined into copy_() below via per-element read/write lambdas.
-
+// Copy `src` into `*this` (deep). Same shape required; dtype and/or device may
+// differ (the data is cast / transferred element-wise via kernel::Copy).
+//
+// Same-dtype + both-contiguous + both-same-device is a single coarse bytewise
+// Memcpy fast path (the common case for freshly-allocated contiguous buffers
+// and for cross-device transfers of contiguous tensors). Every other case —
+// dtype cast, non-contiguous strides, cross-device — is handled by
+// kernel::Copy, which dispatches per-device and stages cross-device transfers
+// through a contiguous buffer so a GPU kernel never dereferences host memory.
 Tensor& Tensor::copy_(const Tensor& src, bool /*non_blocking*/) {
     ZT_CHECK(defined(), "copy_: destination is undefined");
     ZT_CHECK(src.defined(), "copy_: source is undefined");
@@ -584,140 +594,22 @@ Tensor& Tensor::copy_(const Tensor& src, bool /*non_blocking*/) {
              "copy_: shape mismatch {} vs {}",
              src.shape_.size(),
              shape_.size());
-    // Allow dtype change (cast) when shapes match.
-    if (dtype_ == src.dtype_) {
-        // Same dtype: bytewise strided copy.
-        const auto ndim = shape_.size();
-        const std::size_t esize = element_size();
-        if (src.is_contiguous() && is_contiguous()) {
-            MemoryManager::Memcpy(device(),
-                                  data_ptr_,
-                                  src.device(),
-                                  src.data_ptr_,
-                                  static_cast<std::size_t>(numel()) * esize);
-        } else {
-            // Element-wise strided memcpy.
-            if (ndim == 0) {
-                MemoryManager::Memcpy(
-                    device(), data_ptr_, src.device(), src.data_ptr_, esize);
-            } else {
-                ShapeVector idx(ndim, 0);
-                auto* db = static_cast<std::uint8_t*>(data_ptr_);
-                const auto* sb =
-                    static_cast<const std::uint8_t*>(src.data_ptr_);
-                while (true) {
-                    std::int64_t doff = 0, soff = 0;
-                    for (std::size_t i = 0; i < ndim; ++i) {
-                        doff += idx[i] * strides_[i];
-                        soff += idx[i] * src.strides_[i];
-                    }
-                    MemoryManager::Memcpy(device(),
-                                          db + doff * esize,
-                                          src.device(),
-                                          sb + soff * esize,
-                                          esize);
-                    std::size_t i = ndim;
-                    while (i-- > 0) {
-                        if (++idx[i] < shape_[i]) break;
-                        idx[i] = 0;
-                    }
-                    if (i == static_cast<std::size_t>(-1)) break;
-                }
-            }
-        }
-    } else {
-        // Different dtype: element-wise cast copy (CPU-only path for now).
-        ZT_CHECK(device().is_cpu() && src.device().is_cpu(),
-                 "copy_: cross-device cast not supported yet");
-        const auto ndim = shape_.size();
-        const std::size_t src_esize = src.element_size();
-        const std::size_t dst_esize = element_size();
-        auto* db = static_cast<std::uint8_t*>(data_ptr_);
-        const auto* sb = static_cast<const std::uint8_t*>(src.data_ptr_);
-        ShapeVector idx(ndim, 0);
-        while (true) {
-            std::int64_t doff = 0, soff = 0;
-            for (std::size_t i = 0; i < ndim; ++i) {
-                doff += idx[i] * strides_[i];
-                soff += idx[i] * src.strides_[i];
-            }
-            auto read_double = [&](const void* p) -> double {
-                switch (src.dtype_) {
-                    case ScalarType::Bool:
-                        return static_cast<double>(
-                            *static_cast<const bool*>(p));
-                    case ScalarType::Byte:
-                        return static_cast<double>(
-                            *static_cast<const std::uint8_t*>(p));
-                    case ScalarType::Char:
-                        return static_cast<double>(
-                            *static_cast<const std::int8_t*>(p));
-                    case ScalarType::Short:
-                        return static_cast<double>(
-                            *static_cast<const std::int16_t*>(p));
-                    case ScalarType::Int:
-                        return static_cast<double>(
-                            *static_cast<const std::int32_t*>(p));
-                    case ScalarType::Long:
-                        return static_cast<double>(
-                            *static_cast<const std::int64_t*>(p));
-                    case ScalarType::Float:
-                        return static_cast<double>(
-                            *static_cast<const float*>(p));
-                    case ScalarType::Double:
-                        return static_cast<double>(
-                            *static_cast<const double*>(p));
-                    default:
-                        ZT_LOG_ERROR("copy_: unsupported source dtype {}",
-                                     toString(src.dtype_));
-                }
-            };
-            auto write_double = [&](void* p, double v) {
-                switch (dtype_) {
-                    case ScalarType::Bool:
-                        *static_cast<bool*>(p) = (v != 0);
-                        break;
-                    case ScalarType::Byte:
-                        *static_cast<std::uint8_t*>(p) =
-                            static_cast<std::uint8_t>(v);
-                        break;
-                    case ScalarType::Char:
-                        *static_cast<std::int8_t*>(p) =
-                            static_cast<std::int8_t>(v);
-                        break;
-                    case ScalarType::Short:
-                        *static_cast<std::int16_t*>(p) =
-                            static_cast<std::int16_t>(v);
-                        break;
-                    case ScalarType::Int:
-                        *static_cast<std::int32_t*>(p) =
-                            static_cast<std::int32_t>(v);
-                        break;
-                    case ScalarType::Long:
-                        *static_cast<std::int64_t*>(p) =
-                            static_cast<std::int64_t>(v);
-                        break;
-                    case ScalarType::Float:
-                        *static_cast<float*>(p) = static_cast<float>(v);
-                        break;
-                    case ScalarType::Double:
-                        *static_cast<double*>(p) = v;
-                        break;
-                    default:
-                        ZT_LOG_ERROR("copy_: unsupported dst dtype {}",
-                                     toString(dtype_));
-                }
-            };
-            write_double(db + doff * dst_esize,
-                         read_double(sb + soff * src_esize));
-            std::size_t i = ndim;
-            while (i-- > 0) {
-                if (++idx[i] < shape_[i]) break;
-                idx[i] = 0;
-            }
-            if (i == static_cast<std::size_t>(-1)) break;
-        }
+
+    // Fast path: same dtype, both contiguous -> one bytewise blit (works across
+    // devices too: MemoryManager::Memcpy routes H2D/D2H/D2D internally).
+    if (dtype_ == src.dtype_ && src.is_contiguous() && is_contiguous()) {
+        MemoryManager::Memcpy(
+            device(),
+            data_ptr_,
+            src.device(),
+            src.data_ptr_,
+            static_cast<std::size_t>(numel()) * element_size());
+        return *this;
     }
+
+    // Everything else: per-element copy with cast + strides (+ cross-device
+    // staging for CPU<->CUDA under BUILD_CUDA_MODULE).
+    kernel::Copy(src, *this);
     return *this;
 }
 

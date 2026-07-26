@@ -13,11 +13,17 @@
 namespace zt::kernel {
 
 /// Fill `dst` with the scalar value `v` (broadcast across every element).
-/// Handles both contiguous and strided views. CPU-only in phase 3.
+/// Handles both contiguous and strided views. Dispatches on the destination's
+/// device (CPU / CUDA under BUILD_CUDA_MODULE).
 void Fill(const Tensor& dst, Scalar v);
 
-/// CPU implementation. Exposed so the phase-4 CUDA dispatcher can fall back to
-/// it and so unit tests can target the CPU path directly.
+/// CPU implementation. Exposed so the CUDA dispatcher can fall back to it and
+/// so unit tests can target the CPU path directly.
 void FillCPU(const Tensor& dst, Scalar v);
+
+/// CUDA implementation (only declared under BUILD_CUDA_MODULE).
+#ifdef BUILD_CUDA_MODULE
+void FillCUDA(const Tensor& dst, Scalar v);
+#endif
 
 }  // namespace zt::kernel

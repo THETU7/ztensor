@@ -704,16 +704,23 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [ ] 单元测试（首期手写 assert main；二期换 GoogleTest）
 - [ ] 验证：`zt::ones({4,4}).add(zt::ones({4,4})).sum()` 等价 NumPy 结果。
 
-### 期 4：CUDA 后端
+### 期 4：CUDA 后端 ✅
 
 **产出**：双后端跑通。
 
-- [ ] `MemoryManagerCUDA.cpp`（cudaMalloc/cudaFree/cudaMemcpy）
-- [ ] `CUDAUtils.{h,.cu}`（`ZT_HOST_DEVICE` / `CUDAScopedDevice` / `ZT_CUDA_CHECK` / `cuda::GetStream()`）
-- [ ] `ParallelForCUDA.cu`（grid-stride `<<<>>>` kernel）
-- [ ] 每个算子加 `OpCUDA.cu`（共享 `OpImpl.h`）
-- [ ] `Tensor::cuda()` / `to(Device("cuda:0"))`
-- [ ] 验证：`-DBUILD_CUDA_MODULE=ON`，`t.cpu().add(...).cuda().sum()` CPU↔GPU 来回正确。
+- [x] `MemoryManagerCUDA.cu`（cudaMalloc/cudaFree/cudaMemcpyAsync，H2D/D2H/D2D）
+- [x] `CUDAUtils.{h,.cu}`（`ZT_HOST_DEVICE` / `CUDAScopedDevice` / `ZT_CUDA_CHECK` / `ZT_CUDA_GET_LAST_ERROR` / `cuda::GetStream()`）
+- [x] `ParallelFor` CUDA 路径（grid-stride `ElementWiseKernel_`，block=128/thread=4，置于 `ParallelFor.h` `#ifdef __CUDACC__` 下）
+- [x] 每个算子加 `OpCUDA.cu`：`FillCUDA` / `BinaryEWCUDA` / `UnaryEWCUDA` / `CopyCUDA`（跨 dtype + 跨设备 staging）/ `ReductionCUDA`（atomic + 8/16 位 serial 回退）
+- [x] `Tensor::cuda()` / `to(Device)` / `to(Device, dtype)`
+- [x] 验证：`-DBUILD_CUDA_MODULE=ON`，`ones({4,4}).to(cuda).add(...).sum() == 32`（见 `CudaAcceptance.Phase4OnesAddOnesSum`，41/41 测试通过）。
+
+**实现偏差（相对原计划）**：
+- `ParallelForCUDA_` 与 `ElementWiseKernel_` 直接放在 `ParallelFor.h` 的 `#ifdef __CUDACC__` 段（模板需在使用点可见），而非独立 `.cu`。
+- 算子不共享 `OpImpl.h`：CPU/CUDA 各写一份 element functor（避免跨 TU 的 ODR 冲突——同一模板在 `.cpp` 与 `.cu` 里会实例化出不同的 `ParallelFor`）。
+- `ReductionCUDA` 用 atomic（Sum/Mean/Min/Max over float/double/int32/int64）+ 单线程 serial 回退（8/16 位整数、bool），而非 PyTorch 式多级 `ReduceConfig`（留作后续优化）。
+- `Tensor::copy_` 重写：同 dtype 同设备连续走 `MemoryManager::Memcpy` 快路径，其余（dtype cast / 非连续 / 跨设备）走新增的 `kernel::Copy`；跨设备经 contiguous staging 以避免 GPU kernel 解引用 host 指针。
+- nvcc 主机编译器钉到 `g++-15`（CUDA 13.x 不接受 GCC ≥ 16 的 libstdc++）；`-Xcompiler` 主机 flag 必须用带短横线的形式（`-Wall` 而非 `Wall`）。
 
 ### 期 5：完善（可选 / 后续）
 
@@ -768,11 +775,12 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [ ] `git-cliff --unreleased` 能输出 changelog 片段。
 
 期 4 完成（首期交付）：
-- [ ] CPU + CUDA 双后端，下列全部通过且数值与 NumPy 一致：
+- [x] CPU + CUDA 双后端，下列全部通过且数值与 NumPy 一致：
       `empty/zeros/ones/full/eye/arange`、`add/sub/mul/div/neg`、`fill_/zero_/copy_`、
       `contiguous/view/reshape/permute/transpose/slice/clone`、`sum/mean/max/min`。
-- [ ] CPU↔CUDA `to()`/`copy_()` 正确。
-- [ ] `-DBUILD_CUDA_MODULE=OFF` 与 `=ON` 均能编译。
+      （`tests/sanity_test.cpp` 的 `CudaBackend.*` 与 `CudaAcceptance.*` 共 12 项；ON 构建下 41/41、OFF 构建下 29/29 全绿。）
+- [x] CPU↔CUDA `to()`/`copy_()` 正确（含 dtype cast + 跨设备 staging）。
+- [x] `-DBUILD_CUDA_MODULE=OFF` 与 `=ON` 均能编译（clang CXX + g++-15 nvcc 主机编译器）。
 
 ---
 

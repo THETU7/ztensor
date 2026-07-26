@@ -22,26 +22,31 @@ architecture, API contracts, and the phase plan. If implementation and
 DESIGN.md ever conflict, DESIGN.md wins (update it deliberately if a decision
 changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 
-## Current status (phase 2 complete)
+## Current status (phase 4 complete)
 
 | Phase | Status | Delivers |
 |---|---|---|
 | 1. Bootstrap | ✅ done | CMake, tooling (clang-format/clang-tidy/git-cliff), core scalar/device/options types, spdlog logger |
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
-| 3. CPU operators | next | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
-| 4. CUDA backend | — | `MemoryManagerCUDA`, `ParallelForCUDA`, per-op `OpCUDA.cu` |
-| 5. Polish | — | indexing, matmul (cuBLAS/Eigen), Half/BFloat16, DLPack, sanitizers (GoogleTest landed early — see `tests/`) |
+| 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
+| 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
+| 5. Polish | next | indexing, matmul (cuBLAS/Eigen), Half/BFloat16, DLPack, sanitizers (GoogleTest landed early — see `tests/`) |
 
-Check the phase-2 acceptance criteria in DESIGN.md §8/§11 before treating
+Check the phase-4 acceptance criteria in DESIGN.md §8/§11 before treating
 anything as done.
 
 ## Build
 
 > ⚠️ **Default compiler is clang.** Pass `-DCMAKE_C_COMPILER=clang
-> -DCMAKE_CXX_COMPILER=clang++` (and `-DCMAKE_CUDA_HOST_COMPILER=clang++`
-> when enabling CUDA) on every configure. GCC still builds, but the project
-> is validated against clang first; treat a clang-only failure as a real bug
-> even if GCC accepts the code.
+> -DCMAKE_CXX_COMPILER=clang++` on every configure. GCC still builds, but the
+> project is validated against clang first; treat a clang-only failure as a
+> real bug even if GCC accepts the code.
+
+> ⚠️ **CUDA host compiler must be g++-15** (not clang++ or the system g++-16):
+> CUDA 13.x's nvcc rejects GCC ≥ 16's libstdc++ ("unsupported GNU version!
+> gcc versions later than 15 are not supported") and current clang as a host.
+> The host compiler only compiles `.cu` host-side code; the `.cpp/.h` code is
+> still clang-first via `CMAKE_CXX_COMPILER=clang++`.
 
 > ⚠️ **Sandbox caveat:** in this environment the shell `PATH` is shadowed by
 > an AppImage wrapper at `/home/thetu/AppImages/`, which makes bare `cmake`
@@ -60,17 +65,21 @@ anything as done.
 > `clang-format`, `git-cliff`, and `ctest` — invoke the absolute binary under
 > `/usr/bin` (or `/home/thetu/.cargo/bin/git-cliff`) with a clean `env -i`.
 
-CUDA is opt-in and off by default:
+CUDA is opt-in and off by default. nvcc must be on `PATH` (add
+`/usr/local/cuda/bin`) and the host compiler pinned to g++-15:
 ```bash
-env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake -B build \
+env -i PATH=/usr/bin:/bin:/usr/local/cuda/bin HOME=$HOME /usr/bin/cmake -B build \
     -DBUILD_CUDA_MODULE=ON -DCMAKE_CUDA_ARCHITECTURES=native \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_CUDA_HOST_COMPILER=clang++
+    -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-15
+env -i PATH=/usr/bin:/bin:/usr/local/cuda/bin HOME=$HOME /usr/bin/cmake --build build -j
+env -i PATH=/usr/bin:/bin:/usr/local/cuda/bin HOME=$HOME /usr/bin/ctest --test-dir build
 ```
 
 Toolchain on this machine (verified): CMake 4.3, clang 22.1.8 (default),
-GCC 16.1, CUDA 13.2, clang-format / clang-tidy, git-cliff 2.13.1,
-spdlog 1.15.3 (system-installed).
+GCC 16.1 (g++-15 also installed for the CUDA host), CUDA 13.3 (RTX 5060 Ti,
+`sm_120`), clang-format / clang-tidy, git-cliff 2.13.1, spdlog 1.15.3
+(system-installed).
 
 ### Coverage report (clang source-based, opt-in)
 
@@ -98,9 +107,12 @@ env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target cover
 ```
 include/ztensor/zt/   public headers (Tensor.h, Blob.h, TensorFactories.h, ...)
 src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal header)
+src/core/CUDAUtils.{h,cu}   ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4)
+src/core/MemoryManagerCUDA.cu  cudaMalloc/cudaFree/cudaMemcpyAsync (phase 4)
+src/core/ParallelFor.h     ParallelFor template + ElementWiseKernel_/ParallelForCUDA_ (CUDA path under __CUDACC__)
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
 src/utility/          Log.cpp (spdlog facade)
-src/kernel/           (phase 3: op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu,Impl.h]})
+src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
 cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report
 tests/sanity_test.cpp   GoogleTest cases (gtest linked via find_package, system install)
@@ -110,7 +122,10 @@ docs/DESIGN.md          the spec — read it
 
 `src/core/MemoryManager.h` is an **internal** header (under `src/`), included
 as `#include "core/MemoryManager.h"`. Public headers live under
-`include/ztensor/zt/` and are included as `#include "ztensor/zt/..."`.
+`include/ztensor/zt/` and are included as `#include "ztensor/zt/..."`. CUDA
+host helpers in `CUDAUtils.h` are `#ifdef __CUDACC__`-gated so they are only
+visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
+`cudaStream_t`/`cudaError_t`.
 
 ## Coding conventions
 
@@ -207,6 +222,39 @@ as `#include "core/MemoryManager.h"`. Public headers live under
   warns and is ignored (no flags, no `coverage` target), so the option never
   breaks a GCC build. Do not turn the `zt_add_coverage_target` helper into a
   hard error on non-clang — that would diverge from the sanitizer option's UX.
+- **nvcc host flags must be dashed** (`-Xcompiler=-Wall`, not
+  `-Xcompiler=Wall`): CUDA 13.x's nvcc mis-parses a bare non-dashed token
+  passed through `-Xcompiler=...` when combined with `-c`/`-o`, surfacing as
+  the host-compiler error `cannot specify '-o' with '-c' and multiple files`.
+  `cmake/ZtWarnings.cmake` spells every host flag in its dashed GCC form for
+  this reason — do not "simplify" `-Xcompiler=-Wall,-Wextra,-Werror` back to
+  the un-dashed form.
+- **CUDA host compiler is pinned to g++-15**: CUDA 13.x rejects GCC ≥ 16
+  ("unsupported GNU version! gcc versions later than 15 are not supported")
+  and current clang as a host. Always pass
+  `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-15` when enabling CUDA; the `.cpp/.h`
+  code is still clang-first via `CMAKE_CXX_COMPILER=clang++`. nvcc itself must
+  be on `PATH` (add `/usr/local/cuda/bin` to the `env -i` PATH).
+- **CUDA host helpers are `__CUDACC__`-gated, not `BUILD_CUDA_MODULE`-gated**:
+  `CUDAUtils.h` declares `CUDAScopedDevice` / `cuda::GetStream` /
+  `ZT_CUDA_CHECK` only under `#ifdef __CUDACC__`, because they reference
+  `cudaStream_t`/`cudaError_t`. `BUILD_CUDA_MODULE` is defined for **every** TU
+  in a CUDA build (it propagates from the public target), so gating on it would
+  expose those CUDA types to `.cpp` TUs and fail to compile. Only `.cu` files
+  call the helpers; `.cpp` files dispatch on `is_cuda()` and forward to the
+  `*CUDA` symbol (declared under `BUILD_CUDA_MODULE` in the op headers).
+- **No shared CPU/CUDA element-functor headers (ODR hazard)**: the per-element
+  copy-with-cast body is duplicated in `CopyCPU.cpp` (host lambda) and
+  `CopyCUDA.cu` (`__device__` lambda) rather than shared via a templated
+  `*Impl.h`. A single shared template would instantiate the CPU `ParallelFor`
+  in one TU and the CUDA one in another, producing two definitions of the same
+  symbol — the linker picks one, and `ParallelFor(CPU): device cuda is not CPU`
+  fires at runtime. Keep the bodies per-backend.
+- **`Device` equality treats index -1 as a wildcard**: `Device(kCUDA)` (the
+  "current/default" device, index -1) compares equal to any same-type device,
+  so `cuda()` (index -1) and `to(Device("cuda:0"))` (index 0) interoperate in
+  binary ops. The allocator's `CUDAScopedDevice`/`AssertCUDADeviceAvailable`
+  resolve -1 to the concrete current device before any `cudaSetDevice` call.
 
 ## Testing
 

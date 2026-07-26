@@ -61,10 +61,16 @@ public:
     // A short string suitable for log messages.
     std::string str() const { return string(); }
 
-    // Strong equality: two devices are equal iff type and index match.
+    // Device equality. A device whose index was not pinned (index == -1,
+    // meaning "the current/default device") compares equal to any device of
+    // the same type — matching PyTorch, where `cuda` and `cuda:0` name the
+    // same device. Two explicitly-indexed devices are equal iff their indices
+    // match.
     friend constexpr bool operator==(const Device& a,
                                      const Device& b) noexcept {
-        return a.type_ == b.type_ && a.index_ == b.index_;
+        if (a.type_ != b.type_) return false;
+        if (a.index_ < 0 || b.index_ < 0) return true;  // default == any
+        return a.index_ == b.index_;
     }
     friend constexpr bool operator!=(const Device& a,
                                      const Device& b) noexcept {

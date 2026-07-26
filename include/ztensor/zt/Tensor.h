@@ -129,6 +129,8 @@ public:
     Tensor to(TensorOptions options, bool copy = false) const;
     Tensor to(ScalarType dtype, bool copy = false) const;
     Tensor to(const Device& device, ScalarType dtype, bool copy = false) const;
+    // Move to `device`, preserving dtype.
+    Tensor to(const Device& device, bool copy = false) const;
     Tensor cpu() const { return to(Device(kCPU), dtype_, /*copy=*/false); }
     Tensor cuda() const { return to(Device(kCUDA), dtype_, /*copy=*/false); }
 

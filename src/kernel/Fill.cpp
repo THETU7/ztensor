@@ -14,8 +14,13 @@ void Fill(const Tensor& dst, Scalar v) {
         FillCPU(dst, v);
         return;
     }
-    ZT_LOG_ERROR("Fill: non-CPU device {} not supported yet",
-                 dst.device().string());
+#ifdef BUILD_CUDA_MODULE
+    if (dst.is_cuda()) {
+        FillCUDA(dst, v);
+        return;
+    }
+#endif
+    ZT_LOG_ERROR("Fill: unsupported device {}", dst.device().string());
 }
 
 }  // namespace zt::kernel

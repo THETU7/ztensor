@@ -78,7 +78,14 @@ Tensor full_like(const Tensor& self, Scalar fill_value, TensorOptions options) {
 // Defined first; the (end, options) overload forwards to it. We do NOT give
 // `step` a default value here (only in the header), so the two arange
 // overloads are unambiguous at the call site.
+//
+// The sequence is materialized on CPU (host pointer writes) and then moved to
+// the requested device via Tensor::to(): correct for any device, and avoids a
+// per-backend arange kernel. The transfer is a single coarse Memcpy when the
+// target is CUDA.
 Tensor arange(Scalar start, Scalar end, Scalar step, TensorOptions options) {
+    const Device dst_device =
+        options.has_device() ? options.device() : Device(kCPU);
     options = resolved_options(options);
     ZT_CHECK(step.toDouble() != 0.0, "arange: step must be non-zero");
     const double s = start.toDouble();
@@ -87,8 +94,9 @@ Tensor arange(Scalar start, Scalar end, Scalar step, TensorOptions options) {
     const int64_t n = static_cast<int64_t>(std::ceil((e - s) / k));
     const int64_t count = n > 0 ? n : 0;
     Tensor::ShapeVector shape{count};
-    Tensor t(shape, options.dtype(), options.device());
-    if (count == 0) return t;
+    // Always build on CPU first; move below.
+    Tensor t(shape, options.dtype(), Device(kCPU));
+    if (count == 0) return t.to(dst_device, /*copy=*/false);
     auto fill_arr = [&](auto* base) {
         using T = typename std::remove_pointer<decltype(base)>::type;
         for (int64_t i = 0; i < count; ++i) {
@@ -127,7 +135,7 @@ Tensor arange(Scalar start, Scalar end, Scalar step, TensorOptions options) {
             ZT_LOG_ERROR("arange: unsupported dtype {}",
                          toString(options.dtype()));
     }
-    return t;
+    return t.to(dst_device, /*copy=*/false);
 }
 
 Tensor arange(Scalar end, TensorOptions options) {
@@ -136,10 +144,14 @@ Tensor arange(Scalar end, TensorOptions options) {
 }
 
 // ---- eye ------------------------------------------------------------------
+// Built on CPU (host pointer writes for the diagonal) then moved to the
+// requested device. Correct for any device without a per-backend kernel.
 Tensor eye(int64_t n, TensorOptions options) {
+    const Device dst_device =
+        options.has_device() ? options.device() : Device(kCPU);
     options = resolved_options(options);
     Tensor::ShapeVector shape{n, n};
-    Tensor t(shape, options.dtype(), options.device());
+    Tensor t(shape, options.dtype(), Device(kCPU));
     t.zero_();
     // Set the diagonal to 1 (handles any dtype via Scalar dispatch).
     const std::size_t esize = t.element_size();
@@ -180,7 +192,7 @@ Tensor eye(int64_t n, TensorOptions options) {
                   (i * t.stride(0) + i * t.stride(1)) * esize;
         set_one(p);
     }
-    return t;
+    return t.to(dst_device, /*copy=*/false);
 }
 
 // ---- from_blob ------------------------------------------------------------

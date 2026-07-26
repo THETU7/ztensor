@@ -18,7 +18,7 @@ set(_zt_public_headers
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/utility/Log.h
 )
 
-# Core sources (CPU-only for now; CUDA sources added in phase 4).
+# Core sources (compiled in every build; CUDA sources added below).
 set(_zt_sources
     core/ScalarType.cpp
     core/Device.cpp
@@ -34,6 +34,8 @@ set(_zt_sources
     kernel/BinaryEWCPU.cpp
     kernel/UnaryEW.cpp
     kernel/UnaryEWCPU.cpp
+    kernel/Copy.cpp
+    kernel/CopyCPU.cpp
     kernel/Reduction.cpp
     kernel/ReductionCPU.cpp
     factory/TensorFactories.cpp
@@ -42,6 +44,21 @@ set(_zt_sources
 
 add_library(ztensor ${_zt_sources})
 add_library(zt::ztensor ALIAS ztensor)
+
+# CUDA backend sources (only compiled when BUILD_CUDA_MODULE is on). NVCC
+# builds them as CUDA objects; the host code in .cpp/.h is unaffected.
+if(BUILD_CUDA_MODULE)
+    set(_zt_cuda_sources
+        core/CUDAUtils.cu
+        core/MemoryManagerCUDA.cu
+        kernel/FillCUDA.cu
+        kernel/BinaryEWCUDA.cu
+        kernel/UnaryEWCUDA.cu
+        kernel/CopyCUDA.cu
+        kernel/ReductionCUDA.cu
+    )
+    target_sources(ztensor PRIVATE ${_zt_cuda_sources})
+endif()
 
 target_include_directories(ztensor
     PUBLIC

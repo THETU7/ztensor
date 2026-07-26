@@ -15,10 +15,15 @@ enum class UnaryEWOpCode : std::uint8_t {
 };
 
 /// `dst = op(src)` element-wise (broadcasting not applicable: 1:1 shape).
-/// CPU-only in phase 3; the CUDA path arrives in phase 4.
+/// Dispatches on the device (CPU / CUDA under BUILD_CUDA_MODULE).
 void UnaryEW(const Tensor& src, const Tensor& dst, UnaryEWOpCode op);
 
 /// CPU implementation.
 void UnaryEWCPU(const Tensor& src, const Tensor& dst, UnaryEWOpCode op);
+
+/// CUDA implementation (only declared under BUILD_CUDA_MODULE).
+#ifdef BUILD_CUDA_MODULE
+void UnaryEWCUDA(const Tensor& src, const Tensor& dst, UnaryEWOpCode op);
+#endif
 
 }  // namespace zt::kernel

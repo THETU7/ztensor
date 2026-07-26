@@ -1,10 +1,26 @@
 // ztensor/core/CUDAUtils.h
 //
-// Cross-execution-space annotations and CUDA helpers. Modeled on Open3D's
-// open3d/core/CUDAUtils.h, trimmed to what phase 3 (CPU) needs: only the
-// ZT_HOST_DEVICE annotation, which is a no-op off CUDA. The RAII device scope,
-// stream accessor, and ZT_CUDA_CHECK macros arrive with the CUDA backend in
-// phase 4.
+// Cross-execution-space annotations and CUDA host-side helpers. Modeled on
+// Open3D's open3d/core/CUDAUtils.h.
+//
+// This header is consumed in two compile contexts:
+//
+//   * Plain C++ TUs (every .cpp, plus the headers they pull in). Only the
+//     ZT_HOST_DEVICE annotation is visible here. None of the CUDA host-side
+//     helpers (CUDAScopedDevice, cuda::GetStream, ZT_CUDA_CHECK, ...) are
+//     declared, so the CPU-only build — and every non-.cu TU in the CUDA
+//     build — stays free of any CUDA header dependency.
+//
+//   * NVCC TUs (.cu, compiled only under BUILD_CUDA_MODULE). __CUDACC__ is
+//     defined, so the full CUDA surface is exposed: the runtime header, the
+//     ZT_CUDA_CHECK / ZT_CUDA_GET_LAST_ERROR macros, the CUDAScopedDevice RAII
+//     guard, and the cuda:: helpers (DeviceCount, Synchronize, GetStream, ...).
+//     The out-of-line definitions live in CUDAUtils.cu.
+//
+// Rule of thumb: CUDA host helpers are #ifdef'd on __CUDACC__ (not merely
+// BUILD_CUDA_MODULE). They must never be visible to a .cpp TU, because
+// cudaStream_t / cudaError_t would then be undefined types. Only .cu files
+// ever call them.
 
 #pragma once
 
@@ -17,3 +33,95 @@
 #else
 #define ZT_HOST_DEVICE
 #endif
+
+#ifdef __CUDACC__
+// ──────────────────────────────────────────────────────────────────────────
+// CUDA host-side helpers (visible only to .cu TUs).
+// ──────────────────────────────────────────────────────────────────────────
+#include <cuda_runtime.h>
+
+#include <cstddef>
+
+// Translate a returned cudaError_t into a std::runtime_error with source
+// provenance. Use for APIs that return cudaError_t.
+#define ZT_CUDA_CHECK(call)                                                   \
+    do {                                                                      \
+        const cudaError_t _zt_err = (call);                                   \
+        if (_zt_err != cudaSuccess) {                                         \
+            ::zt::cuda::__ThrowCudaError(_zt_err, #call, __FILE__, __LINE__); \
+        }                                                                     \
+    } while (0)
+
+// Check the asynchronous "last error" (kernel-launch failures). Call this
+// immediately after a <<<>>> launch.
+#define ZT_CUDA_GET_LAST_ERROR(context)                 \
+    do {                                                \
+        const cudaError_t _zt_err = cudaGetLastError(); \
+        if (_zt_err != cudaSuccess) {                   \
+            ::zt::cuda::__ThrowCudaError(               \
+                _zt_err, context, __FILE__, __LINE__);  \
+        }                                               \
+    } while (0)
+
+namespace zt {
+
+// RAII current-device switcher. Construct with a Device (or device id); the
+// CUDA current device is set for the lifetime of the guard and restored on
+// destruction. Copy/move disabled (matches Open3D's CUDAScopedDevice).
+//
+// Implemented out-of-line in CUDAUtils.cu.
+class CUDAScopedDevice {
+public:
+    explicit CUDAScopedDevice(int device_id);
+    explicit CUDAScopedDevice(const class Device& device);
+    ~CUDAScopedDevice();
+    CUDAScopedDevice(const CUDAScopedDevice&) = delete;
+    CUDAScopedDevice& operator=(const CUDAScopedDevice&) = delete;
+
+private:
+    int prev_device_id_ = 0;
+};
+
+namespace cuda {
+
+// [[noreturn]] helper used by the ZT_CUDA_CHECK / ZT_CUDA_GET_LAST_ERROR
+// macros. Defined in CUDAUtils.cu so the macros expand to a plain call.
+[[noreturn]] void __ThrowCudaError(cudaError_t err,
+                                   const char* expr,
+                                   const char* file,
+                                   int line);
+
+// Number of CUDA-capable devices. Returns 0 if there is none or the runtime
+// could not be initialized (never throws).
+int DeviceCount();
+
+// True iff DeviceCount() > 0.
+bool IsAvailable();
+
+// Synchronize every device (DeviceCount() == 0 -> no-op).
+void Synchronize();
+
+// Range-check `device_id` against DeviceCount() and throw std::runtime_error
+// if it is out of range.
+void AssertCUDADeviceAvailable(int device_id);
+
+// The CUDA current device (cudaGetDevice). Defined in CUDAUtils.cu.
+int GetDevice();
+
+// Per-thread active stream. Defaults to the legacy default stream (0); the
+// CUDA path passes this to every async API and kernel launch.
+//
+// Inline: the legacy default stream (0) needs no CUDA call to obtain, and
+// every TU that queries it must agree on the same instance.
+inline cudaStream_t GetDefaultStream() { return static_cast<cudaStream_t>(0); }
+
+// The active stream for the calling thread. ztensor uses only the default
+// stream for now; GetStream() returns the default stream so future stream
+// support is a localized change.
+inline cudaStream_t GetStream() { return GetDefaultStream(); }
+
+}  // namespace cuda
+
+}  // namespace zt
+
+#endif  // __CUDACC__

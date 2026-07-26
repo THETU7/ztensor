@@ -17,7 +17,13 @@ void Reduction(const Tensor& src,
         ReductionCPU(src, dst, reduction_dims, op);
         return;
     }
-    ZT_LOG_ERROR("Reduction: non-CPU device not supported yet (src {}, dst {})",
+#ifdef BUILD_CUDA_MODULE
+    if (src.is_cuda() && dst.is_cuda()) {
+        ReductionCUDA(src, dst, reduction_dims, op);
+        return;
+    }
+#endif
+    ZT_LOG_ERROR("Reduction: unsupported device (src {}, dst {})",
                  src.device().string(),
                  dst.device().string());
 }

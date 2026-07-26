@@ -41,10 +41,16 @@ if(NOT TARGET zt::warnings)
         # expects a single -Xcompiler=a,b,c argument; we cannot rely on
         # generator-expression expansion inside that string, so we resolve
         # Werror at configure time (it is a cache option, not per-config).
+        #
+        # Each host flag is spelled in its dashed GCC form (-Wall, not Wall):
+        # CUDA 13.x's nvcc mis-parses a bare "Wall" (no dash) passed through
+        # -Xcompiler when combined with -o + -c, surfacing as the host
+        # compiler error "cannot specify -o with -c and multiple files". The
+        # dashed form parses cleanly.
         if(ZT_WARNINGS_AS_ERRORS)
-            set(_zt_nvcc_xcompiler "-Xcompiler=Wall,-Wextra,-Werror")
+            set(_zt_nvcc_xcompiler "-Xcompiler=-Wall,-Wextra,-Werror")
         else()
-            set(_zt_nvcc_xcompiler "-Xcompiler=Wall,-Wextra")
+            set(_zt_nvcc_xcompiler "-Xcompiler=-Wall,-Wextra")
         endif()
 
         target_compile_options(zt_warnings INTERFACE

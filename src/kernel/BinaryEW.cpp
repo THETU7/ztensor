@@ -17,11 +17,16 @@ void BinaryEW(const Tensor& lhs,
         BinaryEWCPU(lhs, rhs, dst, op);
         return;
     }
-    ZT_LOG_ERROR(
-        "BinaryEW: non-CPU device not supported yet (lhs {}, rhs {}, dst {})",
-        lhs.device().string(),
-        rhs.device().string(),
-        dst.device().string());
+#ifdef BUILD_CUDA_MODULE
+    if (lhs.is_cuda() && rhs.is_cuda() && dst.is_cuda()) {
+        BinaryEWCUDA(lhs, rhs, dst, op);
+        return;
+    }
+#endif
+    ZT_LOG_ERROR("BinaryEW: unsupported device (lhs {}, rhs {}, dst {})",
+                 lhs.device().string(),
+                 rhs.device().string(),
+                 dst.device().string());
 }
 
 }  // namespace zt::kernel

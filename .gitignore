@@ -1,6 +1,7 @@
-# Build directories
+# Build directories (build, build-*, build_*)
 /build/
 /build-*/
+/build_*/
 out/
 
 # CMake artifacts
@@ -40,6 +41,9 @@ compile_commands.json
 *.swp
 *~
 .DS_Store
+
+# ZCode agent state (session-local)
+.zcode/
 
 # clang-format / clang-tidy backups
 *.bak

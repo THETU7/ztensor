@@ -29,7 +29,7 @@ enum class BinaryEWOpCode : std::uint8_t {
 };
 
 /// `dst = op(lhs, rhs)` element-wise with broadcasting (lhs/rhs broadcast to
-/// dst's shape). CPU-only in phase 3; the CUDA path arrives in phase 4.
+/// dst's shape). Dispatches on the device (CPU / CUDA under BUILD_CUDA_MODULE).
 void BinaryEW(const Tensor& lhs,
               const Tensor& rhs,
               const Tensor& dst,
@@ -40,5 +40,13 @@ void BinaryEWCPU(const Tensor& lhs,
                  const Tensor& rhs,
                  const Tensor& dst,
                  BinaryEWOpCode op);
+
+/// CUDA implementation (only declared under BUILD_CUDA_MODULE).
+#ifdef BUILD_CUDA_MODULE
+void BinaryEWCUDA(const Tensor& lhs,
+                  const Tensor& rhs,
+                  const Tensor& dst,
+                  BinaryEWOpCode op);
+#endif
 
 }  // namespace zt::kernel

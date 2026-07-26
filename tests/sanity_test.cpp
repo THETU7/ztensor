@@ -1,10 +1,13 @@
 // tests/sanity_test.cpp
 //
 // GoogleTest-driven sanity tests. Covers core type headers, the Tensor class
-// (creation, views, copy, dtype cast), and the phase-3 operators/reductions.
+// (creation, views, copy, dtype cast), the phase-3 operators/reductions, and
+// (under BUILD_CUDA_MODULE) the phase-4 CUDA backend.
 //
 // We provide our own `main` so that `zt::Logger::Init()` runs once before any
 // test case (GoogleTest's default main does not know about the logger).
+
+#include <vector>
 
 #include "ztensor/zt/ArrayRef.h"
 #include "ztensor/zt/Device.h"
@@ -540,3 +543,253 @@ TEST(Acceptance, Phase3OnesAddOnesSum) {
     EXPECT_EQ(total.dim(), 0);
     EXPECT_EQ(total.item<float>(), 32.0f);
 }
+
+// ===========================================================================
+// Phase-4: CUDA backend (only compiled under BUILD_CUDA_MODULE).
+//
+// Acceptance (DESIGN.md §11): CPU + CUDA dual-backend, all of
+// factories/arithmetic/fill/copy/shape-ops/reductions correct on CUDA and
+// numerically equal to NumPy; CPU<->CUDA to()/copy_() correct.
+//
+// Each result is bound to a named local BEFORE taking data_ptr(): the
+// device-resident pointer is only valid while the owning Tensor lives.
+// ===========================================================================
+#ifdef BUILD_CUDA_MODULE
+TEST(CudaBackend, DeviceAndTransfer) {
+    // 1) to() moves a CPU tensor onto the GPU.
+    auto a = zt::ones({4, 4}, zt::dtype(zt::kFloat));
+    ASSERT_TRUE(a.is_cpu());
+    auto g = a.cuda();
+    ASSERT_TRUE(g.is_cuda());
+    // cuda() targets the default device, which stringifies as "cuda".
+    EXPECT_EQ(g.device().string(), "cuda");
+    EXPECT_EQ(g.numel(), 16);
+    EXPECT_TRUE(g.is_contiguous());
+
+    // 2) cuda() -> cpu() round-trips values.
+    auto back = g.cpu();
+    ASSERT_TRUE(back.is_cpu());
+    EXPECT_EQ(back.data_ptr<float>()[0], 1.0f);
+    EXPECT_EQ(back.data_ptr<float>()[15], 1.0f);
+
+    // 3) to(device) round-trips a non-trivial value.
+    auto rng = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat));  // [0..5]
+    auto grng = rng.to(zt::Device("cuda:0"));
+    ASSERT_TRUE(grng.is_cuda());
+    auto back2 = grng.to(zt::Device(zt::kCPU));
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(back2.data_ptr<float>()[i], float(i));
+}
+
+TEST(CudaBackend, Factories) {
+    const zt::TensorOptions cuda =
+        zt::TensorOptions().device(zt::Device("cuda:0"));
+    auto ones = zt::ones({2, 3}, cuda);
+    EXPECT_TRUE(ones.is_cuda());
+    EXPECT_EQ(ones.scalar_type(), zt::kFloat);
+    // Verify values via a CPU round-trip.
+    auto host = ones.cpu();
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(host.data_ptr<float>()[i], 1.0f);
+
+    auto zeros = zt::zeros({4}, cuda);
+    EXPECT_TRUE(zeros.is_cuda());
+    EXPECT_EQ(zeros.cpu().data_ptr<float>()[0], 0.0f);
+
+    auto full = zt::full({2, 2}, zt::Scalar(7), cuda);
+    EXPECT_EQ(full.cpu().data_ptr<float>()[0], 7.0f);
+    EXPECT_EQ(full.cpu().data_ptr<float>()[3], 7.0f);
+
+    auto eye = zt::eye(3, cuda);
+    auto eh = eye.cpu();
+    EXPECT_EQ(eh.data_ptr<float>()[0], 1.0f);
+    EXPECT_EQ(eh.data_ptr<float>()[1], 0.0f);
+    EXPECT_EQ(eh.data_ptr<float>()[4], 1.0f);
+    EXPECT_EQ(eh.data_ptr<float>()[8], 1.0f);
+}
+
+TEST(CudaBackend, Arithmetic) {
+    // a = [[0,1,2],[3,4,5]] on GPU.
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    auto b = zt::full({2, 3}, zt::Scalar(10), zt::dtype(zt::kInt))
+                 .to(zt::Device("cuda:0"));
+
+    {
+        auto r = (a + b).cpu();  // [[10,11,12],[13,14,15]]
+        const auto* p = r.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 10);
+        EXPECT_EQ(p[5], 15);
+    }
+    {
+        auto r = (a * b).cpu();  // [[0,10,20],[30,40,50]]
+        EXPECT_EQ(r.data_ptr<int32_t>()[5], 50);
+    }
+    {
+        auto r = (-a).cpu();  // [[0,-1,-2],[-3,-4,-5]]
+        EXPECT_EQ(r.data_ptr<int32_t>()[5], -5);
+    }
+    {
+        // Broadcasting: {2,3} + {3} on GPU.
+        auto row = zt::full({3}, zt::Scalar(100), zt::dtype(zt::kInt)).cuda();
+        auto r = (a + row).cpu();  // [[100,101,102],[103,104,105]]
+        const auto* p = r.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 100);
+        EXPECT_EQ(p[5], 105);
+    }
+    {
+        // True division int/int -> Float on GPU. Build the divisor on the CPU
+        // (direct host writes into a device pointer are illegal), then move.
+        std::vector<int32_t> dvals{2, 4, 8};
+        auto den_cpu = zt::from_blob(dvals.data(), {3}, zt::dtype(zt::kInt));
+        auto num = zt::full({3}, zt::Scalar(8), zt::dtype(zt::kInt)).cuda();
+        auto den = den_cpu.cuda();
+        auto r = (num / den).cpu();  // [4,2,1]
+        EXPECT_EQ(r.scalar_type(), zt::kFloat);
+        EXPECT_EQ(r.data_ptr<float>()[0], 4.0f);
+        EXPECT_EQ(r.data_ptr<float>()[2], 1.0f);
+    }
+}
+
+TEST(CudaBackend, Comparisons) {
+    auto c = zt::arange(1.0, 7.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    auto msk = (c > 3).cpu();  // [[F,F,F],[T,T,T]]
+    EXPECT_EQ(msk.scalar_type(), zt::kBool);
+    const auto* p = msk.data_ptr<bool>();
+    EXPECT_FALSE(p[2]);
+    EXPECT_TRUE(p[3]);
+    EXPECT_TRUE(p[5]);
+}
+
+TEST(CudaBackend, FillAndZero) {
+    auto m = zt::zeros({2, 3}, zt::dtype(zt::kFloat)).cuda();
+    m.fill_(7.0);
+    auto host = m.cpu();
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(host.data_ptr<float>()[i], 7.0f);
+    m.zero_();
+    auto host2 = m.cpu();
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(host2.data_ptr<float>()[i], 0.0f);
+}
+
+TEST(CudaBackend, CopyWithCastOnDevice) {
+    // dtype cast entirely on the GPU (no host round-trip).
+    auto src = zt::arange(0.0, 4.0, 1.0, zt::dtype(zt::kInt)).cuda();
+    auto dst = zt::empty({4}, zt::dtype(zt::kFloat)).cuda();
+    dst.copy_(src);
+    ASSERT_TRUE(dst.is_cuda());
+    auto host = dst.cpu();
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(host.data_ptr<float>()[i], static_cast<float>(i));
+}
+
+TEST(CudaBackend, CopyCrossDeviceWithCast) {
+    // CPU src (int) -> CUDA dst (float): cross-device AND dtype cast in one go.
+    auto src = zt::arange(0.0, 4.0, 1.0, zt::dtype(zt::kInt));  // CPU
+    auto dst = zt::empty({4}, zt::dtype(zt::kFloat)).cuda();
+    dst.copy_(src);
+    ASSERT_TRUE(dst.is_cuda());
+    auto host = dst.cpu();
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(host.data_ptr<float>()[i], static_cast<float>(i));
+
+    // CUDA src (float) -> CPU dst (int): the reverse direction.
+    auto src2 = zt::arange(0.0, 4.0, 1.0, zt::dtype(zt::kFloat)).cuda();
+    auto dst2 = zt::empty({4}, zt::dtype(zt::kInt));  // CPU
+    dst2.copy_(src2);
+    ASSERT_TRUE(dst2.is_cpu());
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(dst2.data_ptr<int32_t>()[i], i);
+}
+
+TEST(CudaBackend, NonContiguousArithmetic) {
+    // Transposed (non-contiguous) CUDA input: BinaryEWCUDA must decode strides.
+    auto m = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    auto mt = m.transpose();  // {3,2}, strides {1,3}, non-contiguous
+    ASSERT_FALSE(mt.is_contiguous());
+    auto mt2 = (mt + mt).cpu();
+    // mt = [[0,3],[1,4],[2,5]] -> mt+mt = [[0,6],[2,8],[4,10]]
+    const auto* p = mt2.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 6);
+    EXPECT_EQ(p[2], 2);
+    EXPECT_EQ(p[5], 10);
+}
+
+TEST(CudaBackend, Reductions) {
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));  // [[0,1,2],[3,4,5]]
+
+    {
+        auto s = a.sum().cpu();
+        EXPECT_EQ(s.item<int32_t>(), 15);
+    }
+    {
+        EXPECT_EQ(a.min().cpu().item<int32_t>(), 0);
+        EXPECT_EQ(a.max().cpu().item<int32_t>(), 5);
+    }
+    {
+        // mean of integer tensor -> Float.
+        auto m = a.mean().cpu();
+        EXPECT_EQ(m.scalar_type(), zt::kFloat);
+        EXPECT_EQ(m.item<float>(), 2.5f);
+    }
+    {
+        // Per-axis: sum(0) -> column sums [3,5,7].
+        auto s0 = a.sum(0).cpu();
+        const auto* p = s0.data_ptr<int32_t>();
+        EXPECT_EQ(p[0], 3);
+        EXPECT_EQ(p[1], 5);
+        EXPECT_EQ(p[2], 7);
+    }
+    {
+        // mean(1) over integer input -> Float: [(0+1+2)/3, (3+4+5)/3].
+        auto m1 = a.mean(1).cpu();
+        EXPECT_EQ(m1.scalar_type(), zt::kFloat);
+        const auto* p = m1.data_ptr<float>();
+        EXPECT_EQ(p[0], 1.0f);
+        EXPECT_EQ(p[1], 4.0f);
+    }
+}
+
+TEST(CudaBackend, SmallIntReduction) {
+    // Exercises the serial-fallback path (8/16-bit ints have no atomic).
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kShort))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    auto s = a.sum().cpu();
+    EXPECT_EQ(s.item<int16_t>(), 15);
+    EXPECT_EQ(a.max().cpu().item<int16_t>(), 5);
+    EXPECT_EQ(a.min().cpu().item<int16_t>(), 0);
+}
+
+TEST(CudaBackend, ShapeOpsAreZeroCopyOnGPU) {
+    // view/reshape/transpose on a CUDA tensor share the Blob (no data move).
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat)).cuda();
+    auto v = a.view({2, 3});
+    EXPECT_TRUE(v.is_cuda());
+    EXPECT_EQ(v.data_ptr<float>(), a.data_ptr<float>());  // same device pointer
+    auto tr = v.transpose();
+    EXPECT_TRUE(tr.is_cuda());
+    EXPECT_FALSE(tr.is_contiguous());
+    // contiguous() on a CUDA tensor materializes a CUDA copy.
+    auto c = tr.contiguous();
+    EXPECT_TRUE(c.is_cuda());
+    EXPECT_TRUE(c.is_contiguous());
+}
+
+// Phase-4 acceptance (DESIGN.md §11): the canonical CPU<->CUDA expression
+// ones({4,4}).add(ones({4,4})).sum() on CUDA equals the NumPy result (32).
+TEST(CudaAcceptance, Phase4OnesAddOnesSum) {
+    const auto total = zt::ones({4, 4}, zt::dtype(zt::kFloat))
+                           .to(zt::Device("cuda:0"))
+                           .add(zt::ones({4, 4}, zt::dtype(zt::kFloat))
+                                    .to(zt::Device("cuda:0")))
+                           .sum();
+    ASSERT_TRUE(total.is_cuda());
+    EXPECT_EQ(total.dim(), 0);
+    EXPECT_EQ(total.cpu().item<float>(), 32.0f);
+}
+#endif  // BUILD_CUDA_MODULE

@@ -26,7 +26,7 @@ enum class ReductionOpCode : std::uint8_t {
 /// `src.scalar_type() == dst.scalar_type()` (DtypePolicy::ALL_SAME) — the
 /// caller pre-casts `src` to the intended output dtype.
 ///
-/// CPU-only in phase 3; the CUDA path arrives in phase 4.
+/// Dispatches on the device (CPU / CUDA under BUILD_CUDA_MODULE).
 void Reduction(const Tensor& src,
                const Tensor& dst,
                IntArrayRef reduction_dims,
@@ -37,5 +37,13 @@ void ReductionCPU(const Tensor& src,
                   const Tensor& dst,
                   IntArrayRef reduction_dims,
                   ReductionOpCode op);
+
+/// CUDA implementation (only declared under BUILD_CUDA_MODULE).
+#ifdef BUILD_CUDA_MODULE
+void ReductionCUDA(const Tensor& src,
+                   const Tensor& dst,
+                   IntArrayRef reduction_dims,
+                   ReductionOpCode op);
+#endif
 
 }  // namespace zt::kernel

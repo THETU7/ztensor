@@ -14,7 +14,13 @@ void UnaryEW(const Tensor& src, const Tensor& dst, UnaryEWOpCode op) {
         UnaryEWCPU(src, dst, op);
         return;
     }
-    ZT_LOG_ERROR("UnaryEW: non-CPU device not supported yet (src {}, dst {})",
+#ifdef BUILD_CUDA_MODULE
+    if (src.is_cuda() && dst.is_cuda()) {
+        UnaryEWCUDA(src, dst, op);
+        return;
+    }
+#endif
+    ZT_LOG_ERROR("UnaryEW: unsupported device (src {}, dst {})",
                  src.device().string(),
                  dst.device().string());
 }
