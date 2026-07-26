@@ -56,7 +56,7 @@ CudaMemoryPool::~CudaMemoryPool() {
 
 void CudaMemoryPool::configure() {
     std::call_once(configure_once_, [this]() {
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
         int device = 0;
         cudaError_t err = cudaGetDevice(&device);
         if (err != cudaSuccess) {
@@ -163,7 +163,7 @@ void* CudaMemoryPool::allocate(size_t bytes, cudaStream_t stream) {
         const size_t bucket_size =
             SizeBucketedPool::get_bucket_size(bytes);
 
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
         cudaError_t err = cudaMallocAsync(&ptr, bucket_size, stream);
         if (err == cudaSuccess) {
             stats_.bucket_allocs.fetch_add(1, std::memory_order_relaxed);
@@ -187,7 +187,7 @@ void* CudaMemoryPool::allocate(size_t bytes, cudaStream_t stream) {
     }
 
     // ── Tier 3: cudaMallocAsync ────────────────────────────────────────────
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     {
         cudaError_t err = cudaMallocAsync(&ptr, bytes, stream);
         if (err == cudaSuccess) {
@@ -225,7 +225,7 @@ void CudaMemoryPool::deallocate(void* ptr, size_t bytes, cudaStream_t stream) {
     }
 
     // Pointer was not tracked — free it asynchronously as a safety measure.
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     cudaFreeAsync(ptr, stream);
 #else
     (void)bytes;
@@ -251,7 +251,7 @@ void CudaMemoryPool::deallocate(void* ptr, cudaStream_t stream) {
     }
 
     // Untracked pointer — best-effort async free.
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     cudaFreeAsync(ptr, stream);
 #else
     (void)stream;
@@ -323,7 +323,7 @@ void CudaMemoryPool::release_stream(cudaStream_t stream) {
 
 void CudaMemoryPool::trim() {
     SizeBucketedPool::instance().trim_cache();
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     int device = 0;
     if (cudaGetDevice(&device) != cudaSuccess) return;
     cudaMemPool_t pool;
@@ -349,7 +349,7 @@ void CudaMemoryPool::trim_cached_memory() {
     SizeBucketedPool::instance().retag_all_streams(nullptr);
     SizeBucketedPool::instance().trim_cache();
 
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     int device = 0;
     if (cudaGetDevice(&device) != cudaSuccess) return;
     cudaMemPool_t pool;
@@ -374,7 +374,7 @@ std::string CudaMemoryPool::get_stats_string() const {
     oss << "  Direct:   " << stats_.direct_allocs.load() << " allocs ("
         << (stats_.direct_bytes.load() / 1024.0 / 1024.0) << " MiB)\n";
 
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     int device = 0;
     if (cudaGetDevice(&device) == cudaSuccess) {
         cudaMemPool_t pool;
@@ -441,7 +441,7 @@ void CudaMemoryPool::free_routed(void* ptr, const AllocationInfo& info) {
         break;  // fall through to cudaFreeAsync below
     }
 
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
     cudaFreeAsync(ptr, info.home_stream);
 #else
     cudaFree(ptr);
@@ -459,7 +459,7 @@ void* CudaMemoryPool::allocate_direct(size_t bytes) {
                        cudaGetErrorString(err));
         cudaDeviceSynchronize();
         SizeBucketedPool::instance().trim_cache();
-#if CUDART_VERSION >= 12080
+#if CUDART_VERSION >= 11020
         int device = 0;
         if (cudaGetDevice(&device) == cudaSuccess) {
             cudaMemPool_t pool;
