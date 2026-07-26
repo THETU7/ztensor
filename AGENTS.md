@@ -30,7 +30,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
-| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); rand (§8.5.C, ✅ done — Philox); DLPack (§8.5.D, ✅ done); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): MemoryManagerCached (§8.5.E — four-tier cache allocator + multi-stream infra, LichtFeld/PyTorch-informed), Python bindings (§8.5.F, pybind11) |
+| 5. Polish | 🔶 almost done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); rand (§8.5.C, ✅ done — Philox); DLPack (§8.5.D, ✅ done); MemoryManagerCached (§8.5.E, ✅ done — four-tier cache allocator + multi-stream infra); **still open**: Python bindings (§8.5.F, pybind11) |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.

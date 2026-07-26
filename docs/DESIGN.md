@@ -785,9 +785,9 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] 索引（`operator[]`、高级索引、`TensorKey`）—— 见本节"索引子项实现说明"
 - [x] matmul / mm / addmm / bmm —— 见 §8.5.A（✅ 已实现）
 - [x] Half / BFloat16 —— 见 §8.5.B（✅ 已实现）
-- [ ] `rand` / 随机数引擎 —— 见 §8.5.C
-- [ ] DLPack 互操作 —— 见 §8.5.D
-- [ ] `MemoryManagerCached`（CUDA 内存池，四层缓存分配器 + 多流基础设施）—— 见 §8.5.E
+- [x] `rand` / 随机数引擎 —— 见 §8.5.C（✅ 已实现）
+- [x] DLPack 互操作 —— 见 §8.5.D（✅ 已实现）
+- [x] `MemoryManagerCached`（CUDA 内存池，四层缓存分配器 + 多流基础设施）—— 见 §8.5.E（✅ 已实现）
 - [ ] Python 绑定（pybind11，可选）—— 见 §8.5.F
 - [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
 
