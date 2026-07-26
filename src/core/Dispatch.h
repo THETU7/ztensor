@@ -23,6 +23,8 @@
 
 #include <cstdint>
 
+#include "ztensor/zt/BFloat16.h"
+#include "ztensor/zt/Half.h"
 #include "ztensor/zt/ScalarType.h"
 #include "ztensor/zt/utility/Log.h"
 
@@ -57,6 +59,14 @@
             using scalar_t = std::uint8_t;                              \
             return __VA_ARGS__();                                       \
         }                                                               \
+        if (DTYPE == ::zt::ScalarType::Half) {                          \
+            using scalar_t = ::zt::Half;                                \
+            return __VA_ARGS__();                                       \
+        }                                                               \
+        if (DTYPE == ::zt::ScalarType::BFloat16) {                      \
+            using scalar_t = ::zt::BFloat16;                            \
+            return __VA_ARGS__();                                       \
+        }                                                               \
         ZT_LOG_ERROR("Unsupported ScalarType {} for template dispatch", \
                      ::zt::toString(DTYPE));                            \
     }()
@@ -80,6 +90,14 @@
         }                                                   \
         if (DTYPE == ::zt::ScalarType::Double) {            \
             using scalar_t = double;                        \
+            return __VA_ARGS__();                           \
+        }                                                   \
+        if (DTYPE == ::zt::ScalarType::Half) {              \
+            using scalar_t = ::zt::Half;                    \
+            return __VA_ARGS__();                           \
+        }                                                   \
+        if (DTYPE == ::zt::ScalarType::BFloat16) {          \
+            using scalar_t = ::zt::BFloat16;                \
             return __VA_ARGS__();                           \
         }                                                   \
         ZT_LOG_ERROR("ScalarType {} is not floating-point", \

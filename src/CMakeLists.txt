@@ -4,6 +4,9 @@
 
 # Public headers.
 set(_zt_public_headers
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Macros.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Half.h
+    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/BFloat16.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/ScalarType.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Scalar.h
     ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Layout.h

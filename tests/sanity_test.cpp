@@ -786,6 +786,348 @@ TEST_F(IndexTest, OperatorBracketVariants) {
 }
 
 // ===========================================================================
+// Phase-5 (§8.5.B): Half and BFloat16 types
+// ===========================================================================
+TEST(HalfTest, RoundTrip) {
+    // Exact representable values round-trip through float.
+    auto check = [](float v) {
+        zt::Half h(v);
+        float back = static_cast<float>(h);
+        EXPECT_EQ(back, v);
+    };
+    check(0.0f);
+    check(-0.0f);
+    check(1.0f);
+    check(-1.0f);
+    check(0.5f);
+    check(2.0f);
+    check(3.0f);
+    check(10.0f);
+}
+
+TEST(HalfTest, RoundTripApproximate) {
+    // Values that can't be exactly represented: relative error < 5e-4.
+    auto check = [](float v, float tol) {
+        zt::Half h(v);
+        float back = static_cast<float>(h);
+        float rel = std::abs(back - v) / std::max(std::abs(v), 1e-6f);
+        EXPECT_LT(rel, tol) << "v=" << v << " back=" << back;
+    };
+    check(0.1f, 1e-3f);
+    check(0.001f, 1e-3f);
+    check(1.5f, 1e-6f);
+}
+
+TEST(HalfTest, SpecialValues) {
+    // Inf and NaN preserve identity through conversion.
+    float inf = std::numeric_limits<float>::infinity();
+    float nan = std::numeric_limits<float>::quiet_NaN();
+
+    zt::Half hi(inf);
+    EXPECT_TRUE(std::isinf(static_cast<float>(hi)));
+    EXPECT_GT(static_cast<float>(hi), 0.0f);
+
+    zt::Half hni(-inf);
+    EXPECT_TRUE(std::isinf(static_cast<float>(hni)));
+    EXPECT_LT(static_cast<float>(hni), 0.0f);
+
+    zt::Half hn(nan);
+    EXPECT_TRUE(std::isnan(static_cast<float>(hn)));
+}
+
+TEST(HalfTest, NumericLimits) {
+    using lim = std::numeric_limits<zt::Half>;
+    EXPECT_TRUE(lim::is_specialized);
+    EXPECT_TRUE(lim::is_signed);
+    EXPECT_FALSE(lim::is_integer);
+    EXPECT_TRUE(lim::has_infinity);
+    EXPECT_TRUE(lim::has_quiet_NaN);
+
+    // max (~65504) > 65000
+    EXPECT_GT(static_cast<float>(lim::max()), 65000.0f);
+    // lowest (~-65504) < -65000
+    EXPECT_LT(static_cast<float>(lim::lowest()), -65000.0f);
+    // min positive (~6e-5) < 1e-4
+    EXPECT_LT(static_cast<float>(lim::min()), 1e-4f);
+    EXPECT_GT(static_cast<float>(lim::min()), 0.0f);
+    // epsilon = 2^-10 ≈ 9.77e-4
+    EXPECT_GT(static_cast<float>(lim::epsilon()), 9e-4f);
+    EXPECT_LT(static_cast<float>(lim::epsilon()), 1e-3f);
+}
+
+TEST(HalfTest, ArithmeticOps) {
+    zt::Half a(1.0f);
+    zt::Half b(2.0f);
+
+    EXPECT_EQ(static_cast<float>(a + b), 3.0f);
+    EXPECT_EQ(static_cast<float>(a - b), -1.0f);
+    EXPECT_EQ(static_cast<float>(a * b), 2.0f);
+    EXPECT_EQ(static_cast<float>(b / a), 2.0f);
+}
+
+TEST(HalfTest, Negate) {
+    zt::Half a(3.0f);
+    EXPECT_EQ(static_cast<float>(-a), -3.0f);
+}
+
+TEST(HalfTest, Comparisons) {
+    zt::Half a(1.0f);
+    zt::Half b(2.0f);
+    zt::Half c(1.0f);
+
+    EXPECT_TRUE(a == c);
+    EXPECT_TRUE(a != b);
+    EXPECT_TRUE(a < b);
+    EXPECT_TRUE(a <= c);
+    EXPECT_TRUE(b > a);
+    EXPECT_TRUE(a >= c);
+}
+
+TEST(HalfTest, CompoundAssignment) {
+    zt::Half a(1.0f);
+    a += zt::Half(2.0f);
+    EXPECT_EQ(static_cast<float>(a), 3.0f);
+    a -= zt::Half(1.0f);
+    EXPECT_EQ(static_cast<float>(a), 2.0f);
+    a *= zt::Half(3.0f);
+    EXPECT_EQ(static_cast<float>(a), 6.0f);
+    a /= zt::Half(2.0f);
+    EXPECT_EQ(static_cast<float>(a), 3.0f);
+}
+
+TEST(HalfTest, ScalarConstruction) {
+    zt::Scalar s(zt::Half(1.5f));
+    EXPECT_EQ(s.type(), zt::kHalf);
+    EXPECT_FLOAT_EQ(static_cast<float>(s.toDouble()), 1.5f);
+}
+
+TEST(HalfTest, TensorCreation) {
+    auto t = zt::ones({4}, zt::dtype(zt::kHalf));
+    EXPECT_EQ(t.scalar_type(), zt::kHalf);
+    EXPECT_EQ(t.numel(), 4);
+    EXPECT_EQ(t.element_size(), 2u);
+    EXPECT_EQ(t.nbytes(), 8u);
+
+    auto zeros = zt::zeros({2, 3}, zt::dtype(zt::kHalf));
+    EXPECT_EQ(zeros.scalar_type(), zt::kHalf);
+    EXPECT_EQ(zeros.numel(), 6);
+}
+
+TEST(HalfTest, TensorArithmetic) {
+    auto a = zt::ones({4}, zt::dtype(zt::kHalf));
+    auto b = zt::ones({4}, zt::dtype(zt::kHalf));
+    auto c = a.add(b);
+    EXPECT_EQ(c.scalar_type(), zt::kHalf);
+    // ones + ones = twos
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(c.data_ptr<zt::Half>()[i]), 2.0f);
+    }
+}
+
+TEST(HalfTest, TensorFill) {
+    auto t = zt::empty({4}, zt::dtype(zt::kHalf));
+    t.fill_(zt::Scalar(zt::Half(3.0f)));
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(t.data_ptr<zt::Half>()[i]), 3.0f);
+    }
+}
+
+TEST(HalfTest, TensorNegate) {
+    auto a = zt::full({4}, zt::Scalar(zt::Half(1.5f)), zt::dtype(zt::kHalf));
+    auto b = a.neg();
+    EXPECT_EQ(b.scalar_type(), zt::kHalf);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(b.data_ptr<zt::Half>()[i]), -1.5f);
+    }
+}
+
+TEST(HalfTest, PromotionHalfPlusFloat) {
+    // Half + Float -> Float
+    auto a = zt::ones({4}, zt::dtype(zt::kHalf));
+    auto b = zt::ones({4}, zt::dtype(zt::kFloat));
+    auto c = a.add(b);
+    EXPECT_EQ(c.scalar_type(), zt::kFloat);
+}
+
+TEST(HalfTest, CopyWithCast) {
+    // Half -> Float copy (cast).
+    auto src = zt::full({4}, zt::Scalar(zt::Half(2.5f)), zt::dtype(zt::kHalf));
+    auto dst = zt::empty({4}, zt::dtype(zt::kFloat));
+    dst.copy_(src);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(dst.data_ptr<float>()[i], 2.5f);
+    }
+}
+
+TEST(HalfTest, CopyFloatToHalf) {
+    // Float -> Half copy (cast).
+    auto src = zt::full({4}, zt::Scalar(3.5f), zt::dtype(zt::kFloat));
+    auto dst = zt::empty({4}, zt::dtype(zt::kHalf));
+    dst.copy_(src);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(dst.data_ptr<zt::Half>()[i]), 3.5f);
+    }
+}
+
+TEST(HalfTest, ScalarTypeTraits) {
+    // Compile-time traits in ScalarType.h.
+    static_assert(
+        std::is_same<zt::ScalarTypeToCppType<zt::kHalf>::type, zt::Half>::value,
+        "");
+    EXPECT_EQ(zt::CppTypeToScalarType<zt::Half>::value, zt::kHalf);
+    EXPECT_TRUE(zt::isFloatingType(zt::kHalf));
+    EXPECT_TRUE(zt::isSignedType(zt::kHalf));
+    EXPECT_EQ(zt::elementSize(zt::kHalf), 2u);
+    EXPECT_EQ(zt::toString(zt::kHalf), "Float16");
+}
+
+TEST(HalfTest, Reduction) {
+    auto a = zt::full({2, 3}, zt::Scalar(zt::Half(2.0f)), zt::dtype(zt::kHalf));
+    auto s = a.sum();
+    EXPECT_EQ(s.scalar_type(), zt::kHalf);
+    // 6 elements × 2.0 = 12.0
+    EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::Half>()), 12.0f);
+
+    auto mn = a.min();
+    EXPECT_FLOAT_EQ(static_cast<float>(mn.item<zt::Half>()), 2.0f);
+
+    auto mx = a.max();
+    EXPECT_FLOAT_EQ(static_cast<float>(mx.item<zt::Half>()), 2.0f);
+}
+
+TEST(HalfTest, ComparisonToBool) {
+    auto a = zt::full({3}, zt::Scalar(zt::Half(1.0f)), zt::dtype(zt::kHalf));
+    auto b = zt::full({3}, zt::Scalar(zt::Half(2.0f)), zt::dtype(zt::kHalf));
+    auto lt = a.lt(b);
+    EXPECT_EQ(lt.scalar_type(), zt::kBool);
+    EXPECT_TRUE(lt.data_ptr<bool>()[0]);
+    auto eq = a.eq(b);
+    EXPECT_FALSE(eq.data_ptr<bool>()[0]);
+}
+
+// ---- BFloat16 -----------------------------------------------------------
+TEST(BFloat16Test, RoundTrip) {
+    // BF16 has the same exponent range as float32, so exact values round-trip.
+    auto check = [](float v) {
+        zt::BFloat16 b(v);
+        float back = static_cast<float>(b);
+        EXPECT_EQ(back, v);
+    };
+    check(0.0f);
+    check(-0.0f);
+    check(1.0f);
+    check(-1.0f);
+    check(2.0f);
+    check(0.5f);
+    check(256.0f);
+}
+
+TEST(BFloat16Test, RoundTripApproximate) {
+    // BF16 has only 7 bits of mantissa (~2 decimal digits). Relative error
+    // comes from mantissa truncation and is at most 2^-7 ≈ 7.8e-3.
+    auto check = [](float v, float tol) {
+        zt::BFloat16 b(v);
+        float back = static_cast<float>(b);
+        float rel = std::abs(back - v) / std::max(std::abs(v), 1e-6f);
+        EXPECT_LT(rel, tol) << "v=" << v << " back=" << back;
+    };
+    check(0.1f, 8e-3f);
+    check(0.333f, 8e-3f);
+}
+
+TEST(BFloat16Test, SpecialValues) {
+    float inf = std::numeric_limits<float>::infinity();
+    float nan = std::numeric_limits<float>::quiet_NaN();
+
+    zt::BFloat16 bi(inf);
+    EXPECT_TRUE(std::isinf(static_cast<float>(bi)));
+
+    zt::BFloat16 bn(nan);
+    EXPECT_TRUE(std::isnan(static_cast<float>(bn)));
+}
+
+TEST(BFloat16Test, NumericLimits) {
+    using lim = std::numeric_limits<zt::BFloat16>;
+    EXPECT_TRUE(lim::is_specialized);
+    EXPECT_TRUE(lim::is_signed);
+    EXPECT_FALSE(lim::is_integer);
+
+    // BF16 has float32 range: max ≈ 3.39e38
+    EXPECT_GT(static_cast<float>(lim::max()), 1e38f);
+    EXPECT_LT(static_cast<float>(lim::lowest()), -1e38f);
+}
+
+TEST(BFloat16Test, ArithmeticOps) {
+    zt::BFloat16 a(1.0f);
+    zt::BFloat16 b(2.0f);
+
+    EXPECT_EQ(static_cast<float>(a + b), 3.0f);
+    EXPECT_EQ(static_cast<float>(a - b), -1.0f);
+    EXPECT_EQ(static_cast<float>(a * b), 2.0f);
+    EXPECT_EQ(static_cast<float>(b / a), 2.0f);
+}
+
+TEST(BFloat16Test, Comparisons) {
+    zt::BFloat16 a(1.0f);
+    zt::BFloat16 b(2.0f);
+    EXPECT_TRUE(a < b);
+    EXPECT_TRUE(a != b);
+    EXPECT_FALSE(a > b);
+    EXPECT_TRUE(a == zt::BFloat16(1.0f));
+}
+
+TEST(BFloat16Test, ScalarConstruction) {
+    zt::Scalar s(zt::BFloat16(1.5f));
+    EXPECT_EQ(s.type(), zt::kBFloat16);
+}
+
+TEST(BFloat16Test, TensorCreation) {
+    auto t = zt::ones({4}, zt::dtype(zt::kBFloat16));
+    EXPECT_EQ(t.scalar_type(), zt::kBFloat16);
+    EXPECT_EQ(t.element_size(), 2u);
+}
+
+TEST(BFloat16Test, TensorArithmetic) {
+    auto a = zt::ones({4}, zt::dtype(zt::kBFloat16));
+    auto b = zt::ones({4}, zt::dtype(zt::kBFloat16));
+    auto c = a.add(b);
+    EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(static_cast<float>(c.data_ptr<zt::BFloat16>()[i]), 2.0f);
+    }
+}
+
+TEST(BFloat16Test, TensorFill) {
+    auto t = zt::empty({4}, zt::dtype(zt::kBFloat16));
+    t.fill_(zt::Scalar(zt::BFloat16(5.0f)));
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(t.data_ptr<zt::BFloat16>()[i]),
+                        5.0f);
+    }
+}
+
+TEST(BFloat16Test, ScalarTypeTraits) {
+    static_assert(
+        std::is_same<zt::ScalarTypeToCppType<zt::kBFloat16>::type,
+                     zt::BFloat16>::value,
+        "");
+    EXPECT_EQ(zt::CppTypeToScalarType<zt::BFloat16>::value, zt::kBFloat16);
+    EXPECT_TRUE(zt::isFloatingType(zt::kBFloat16));
+    EXPECT_TRUE(zt::isSignedType(zt::kBFloat16));
+    EXPECT_EQ(zt::elementSize(zt::kBFloat16), 2u);
+    EXPECT_EQ(zt::toString(zt::kBFloat16), "BFloat16");
+}
+
+TEST(BFloat16Test, Reduction) {
+    auto a =
+        zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0f)),
+                 zt::dtype(zt::kBFloat16));
+    auto s = a.sum();
+    EXPECT_EQ(s.scalar_type(), zt::kBFloat16);
+    EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::BFloat16>()), 12.0f);
+}
+
+// ===========================================================================
 // Phase-4: CUDA backend (only compiled under BUILD_CUDA_MODULE).
 //
 // Acceptance (DESIGN.md §11): CPU + CUDA dual-backend, all of
@@ -1135,5 +1477,65 @@ TEST(CudaIndex, PutBoolMask) {
     EXPECT_EQ(p[3], 3);
     EXPECT_EQ(p[4], 0);
     EXPECT_EQ(p[5], 0);
+}
+
+// Phase-5 (§8.5.B): CUDA Half and BFloat16
+TEST(CudaHalf, Arithmetic) {
+    auto a = zt::ones({4}, zt::dtype(zt::kHalf)).cuda();
+    auto b = zt::ones({4}, zt::dtype(zt::kHalf)).cuda();
+    auto c = (a + b).cpu();
+    EXPECT_EQ(c.scalar_type(), zt::kHalf);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>(c.data_ptr<zt::Half>()[i]), 2.0F);
+    }
+}
+
+TEST(CudaHalf, FillAndSum) {
+    auto t = zt::full({2, 3}, zt::Scalar(zt::Half(2.0F)), zt::dtype(zt::kHalf))
+                 .cuda();
+    auto s = t.sum().cpu();
+    EXPECT_EQ(s.scalar_type(), zt::kHalf);
+    EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::Half>()), 12.0F);
+}
+
+TEST(CudaHalf, Reduction) {
+    auto a = zt::full({3, 4}, zt::Scalar(zt::Half(1.5F)), zt::dtype(zt::kHalf))
+                 .cuda();
+    auto mn = a.min().cpu();
+    EXPECT_FLOAT_EQ(static_cast<float>(mn.item<zt::Half>()), 1.5F);
+    auto mx = a.max().cpu();
+    EXPECT_FLOAT_EQ(static_cast<float>(mx.item<zt::Half>()), 1.5F);
+}
+
+TEST(CudaHalf, CopyWithCast) {
+    // Half (CUDA) -> Float (CPU) cross-device copy with cast.
+    auto src = zt::full({4}, zt::Scalar(zt::Half(3.5F)), zt::dtype(zt::kHalf))
+                   .cuda();
+    auto dst = zt::empty({4}, zt::dtype(zt::kFloat));
+    dst.copy_(src);
+    ASSERT_TRUE(dst.is_cpu());
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(dst.data_ptr<float>()[i], 3.5F);
+    }
+}
+
+TEST(CudaBFloat16, Arithmetic) {
+    auto a = zt::ones({4}, zt::dtype(zt::kBFloat16)).cuda();
+    auto b = zt::ones({4}, zt::dtype(zt::kBFloat16)).cuda();
+    auto c = (a + b).cpu();
+    EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(static_cast<float>(c.data_ptr<zt::BFloat16>()[i]), 2.0F);
+    }
+}
+
+TEST(CudaBFloat16, FillAndSum) {
+    auto t =
+        zt::full({2, 3}, zt::Scalar(zt::BFloat16(3.0F)),
+                 zt::dtype(zt::kBFloat16))
+            .cuda();
+    auto s = t.sum().cpu();
+    EXPECT_EQ(s.scalar_type(), zt::kBFloat16);
+    EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::BFloat16>()), 18.0F);
 }
 #endif  // BUILD_CUDA_MODULE

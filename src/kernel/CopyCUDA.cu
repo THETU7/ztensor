@@ -52,6 +52,10 @@ void copy_dispatch(const Tensor& src, const Tensor& dst) {
             ZT_COPY_INNER(std::int32_t)
         case ScalarType::Long:
             ZT_COPY_INNER(std::int64_t)
+        case ScalarType::Half:
+            ZT_COPY_INNER(zt::Half)
+        case ScalarType::BFloat16:
+            ZT_COPY_INNER(zt::BFloat16)
         case ScalarType::Float:
             ZT_COPY_INNER(float)
         case ScalarType::Double:

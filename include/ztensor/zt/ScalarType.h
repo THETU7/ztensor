@@ -4,7 +4,7 @@
 // c10::ScalarType, restricted to the numeric subset ztensor supports.
 //
 // Phase 1 scope: Byte/Char/Short/Int/Long/Half/Float/Double/Bool.
-// BFloat16 is reserved for a later phase.
+// BFloat16 added in phase 5 (§8.5.B).
 
 #pragma once
 
@@ -13,6 +13,10 @@
 #include <string_view>
 
 namespace zt {
+
+// Forward declarations for types that map to ScalarType values.
+struct Half;
+struct BFloat16;
 
 // Numeric element types of a Tensor. Order is stable: a subset of PyTorch's
 // ScalarType ordering is preserved so that future expansion is painless.
@@ -23,11 +27,11 @@ enum class ScalarType : int8_t {
     Short,   // int16_t
     Int,     // int32_t
     Long,    // int64_t
-    Half,    // 16-bit float (phase 2)
+    Half,    // 16-bit float
+    BFloat16, // brain float 16
     Float,   // float
     Double,  // double
     Bool,    // bool
-    // BFloat16 reserved for later phase.
     NumScalarTypes,
 };
 
@@ -39,6 +43,7 @@ inline constexpr ScalarType kShort = ScalarType::Short;
 inline constexpr ScalarType kInt = ScalarType::Int;
 inline constexpr ScalarType kLong = ScalarType::Long;
 inline constexpr ScalarType kHalf = ScalarType::Half;
+inline constexpr ScalarType kBFloat16 = ScalarType::BFloat16;
 inline constexpr ScalarType kFloat = ScalarType::Float;
 inline constexpr ScalarType kDouble = ScalarType::Double;
 inline constexpr ScalarType kBool = ScalarType::Bool;
@@ -98,7 +103,8 @@ ZT_DEFINE_SCALAR_TRAITS(int64_t, Long);
 ZT_DEFINE_SCALAR_TRAITS(float, Float);
 ZT_DEFINE_SCALAR_TRAITS(double, Double);
 ZT_DEFINE_SCALAR_TRAITS(bool, Bool);
-// Half deliberately left undefined in phase 1.
+ZT_DEFINE_SCALAR_TRAITS(zt::Half, Half);
+ZT_DEFINE_SCALAR_TRAITS(zt::BFloat16, BFloat16);
 
 #undef ZT_DEFINE_SCALAR_TRAITS
 
@@ -119,6 +125,7 @@ constexpr std::size_t elementSize(ScalarType dtype) {
         case ScalarType::Short:
             return 2;
         case ScalarType::Half:
+        case ScalarType::BFloat16:
             return 2;
         case ScalarType::Int:
         case ScalarType::Float:
@@ -145,6 +152,7 @@ constexpr ScalarTypeCode scalarTypeCode(ScalarType dtype) {
         case ScalarType::Long:
             return ScalarTypeCode::Int;
         case ScalarType::Half:
+        case ScalarType::BFloat16:
         case ScalarType::Float:
         case ScalarType::Double:
             return ScalarTypeCode::Float;
@@ -172,6 +180,7 @@ constexpr bool isSignedType(ScalarType dtype) {
         case ScalarType::Int:
         case ScalarType::Long:
         case ScalarType::Half:
+        case ScalarType::BFloat16:
         case ScalarType::Float:
         case ScalarType::Double:
             return true;
@@ -196,6 +205,8 @@ constexpr std::string_view toString(ScalarType dtype) {
             return "Int64";
         case ScalarType::Half:
             return "Float16";
+        case ScalarType::BFloat16:
+            return "BFloat16";
         case ScalarType::Float:
             return "Float32";
         case ScalarType::Double:

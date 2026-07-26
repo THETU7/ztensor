@@ -9,6 +9,8 @@
 
 #include <cstdint>
 
+#include "ztensor/zt/BFloat16.h"
+#include "ztensor/zt/Half.h"
 #include "ztensor/zt/ScalarType.h"
 
 namespace zt {
@@ -30,6 +32,12 @@ public:
         : type_(ScalarType::Float), as_double_(static_cast<double>(v)) {}
     constexpr Scalar(bool v) noexcept  // NOLINT(runtime/explicit)
         : type_(ScalarType::Bool), as_int_(v ? 1 : 0) {}
+    /* implicit */ Scalar(Half v) noexcept  // NOLINT(runtime/explicit)
+        : type_(ScalarType::Half),
+          as_double_(static_cast<double>(static_cast<float>(v))) {}
+    /* implicit */ Scalar(BFloat16 v) noexcept  // NOLINT(runtime/explicit)
+        : type_(ScalarType::BFloat16),
+          as_double_(static_cast<double>(static_cast<float>(v))) {}
 
     constexpr ScalarType type() const noexcept { return type_; }
     constexpr bool isIntegral() const noexcept {

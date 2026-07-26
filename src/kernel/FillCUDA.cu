@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <type_traits>
 
+#include "ztensor/zt/BFloat16.h"
+#include "ztensor/zt/Half.h"
 #include "ztensor/zt/Scalar.h"
 
 #include "core/CUDAUtils.h"
@@ -35,6 +37,10 @@ __host__ __device__ inline scalar_t CastScalar(const Scalar& v) {
     }
     if constexpr (std::is_same_v<scalar_t, bool>) {
         return v.toBool();
+    }
+    if constexpr (std::is_same_v<scalar_t, Half> ||
+                  std::is_same_v<scalar_t, BFloat16>) {
+        return static_cast<scalar_t>(static_cast<float>(v.toDouble()));
     }
     return static_cast<scalar_t>(v.toInt64());
 }
