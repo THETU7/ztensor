@@ -50,6 +50,63 @@ __host__ __device__ inline scalar_t IntSample(
     return static_cast<scalar_t>(static_cast<int64_t>(v % range) + low);
 }
 
+// ── Box-Muller device helpers ────────────────────────────────────────────
+//
+// NVCC rejects `if constexpr` inside an extended __device__ lambda that
+// first-captures variables from the enclosing scope ("An extended
+// __device__ lambda cannot first-capture variable in constexpr-if
+// context").  Work around this by hoisting the type-switched Box-Muller
+// logic into ordinary __device__ function templates; these are not
+// lambdas, so `if constexpr` is perfectly fine here.
+
+template <typename scalar_t>
+__device__ inline void BoxMullerWritePair(scalar_t* p0,
+                                          scalar_t* p1,
+                                          const PhiloxEngine::Output& out0,
+                                          const PhiloxEngine::Output& out1,
+                                          double mean,
+                                          double stddev) {
+    if constexpr (std::is_same_v<scalar_t, double>) {
+        double du1 = philox_uniform_double_u64(out0[0], out0[1]);
+        double du2 = philox_uniform_double_u64(out1[0], out1[1]);
+        double dn1, dn2;
+        philox_box_muller_double(du1, du2, dn1, dn2);
+        *p0 = static_cast<scalar_t>(mean + dn1 * stddev);
+        *p1 = static_cast<scalar_t>(mean + dn2 * stddev);
+    } else {
+        float u1 = philox_uniform_float_u32(out0[0]);
+        float u2 = philox_uniform_float_u32(out1[0]);
+        float nn1, nn2;
+        philox_box_muller(u1, u2, nn1, nn2);
+        *p0 = static_cast<scalar_t>(static_cast<float>(mean) +
+                                    nn1 * static_cast<float>(stddev));
+        *p1 = static_cast<scalar_t>(static_cast<float>(mean) +
+                                    nn2 * static_cast<float>(stddev));
+    }
+}
+
+template <typename scalar_t>
+__device__ inline void BoxMullerWriteSingle(scalar_t* p0,
+                                            const PhiloxEngine::Output& out,
+                                            const PhiloxEngine::Output& out2,
+                                            double mean,
+                                            double stddev) {
+    if constexpr (std::is_same_v<scalar_t, double>) {
+        double du1 = philox_uniform_double_u64(out[0], out[1]);
+        double du2 = philox_uniform_double_u64(out2[0], out2[1]);
+        double dn1, dn2;
+        philox_box_muller_double(du1, du2, dn1, dn2);
+        *p0 = static_cast<scalar_t>(mean + dn1 * stddev);
+    } else {
+        float u1 = philox_uniform_float_u32(out[0]);
+        float u2 = philox_uniform_float_u32(out2[0]);
+        float nn1, nn2;
+        philox_box_muller(u1, u2, nn1, nn2);
+        *p0 = static_cast<scalar_t>(static_cast<float>(mean) +
+                                    nn1 * static_cast<float>(stddev));
+    }
+}
+
 }  // namespace
 
 // ── Rand (uniform [from, to)) ────────────────────────────────────────────
@@ -120,29 +177,8 @@ void RandNCUDA(const Tensor& dst, double mean, double stddev,
                     eng0(out0);
                     eng1(out1);
 
-                    if constexpr (std::is_same_v<scalar_t, double>) {
-                        double du1 = philox_uniform_double_u64(out0[0],
-                                                               out0[1]);
-                        double du2 = philox_uniform_double_u64(out1[0],
-                                                               out1[1]);
-                        double dn1, dn2;
-                        philox_box_muller_double(du1, du2, dn1, dn2);
-                        base[i0] = static_cast<scalar_t>(mean +
-                                                         dn1 * stddev);
-                        base[i0 + 1] = static_cast<scalar_t>(mean +
-                                                             dn2 * stddev);
-                    } else {
-                        float u1 = philox_uniform_float_u32(out0[0]);
-                        float u2 = philox_uniform_float_u32(out1[0]);
-                        float nn1, nn2;
-                        philox_box_muller(u1, u2, nn1, nn2);
-                        base[i0] = static_cast<scalar_t>(
-                            static_cast<float>(mean) +
-                            nn1 * static_cast<float>(stddev));
-                        base[i0 + 1] = static_cast<scalar_t>(
-                            static_cast<float>(mean) +
-                            nn2 * static_cast<float>(stddev));
-                    }
+                    BoxMullerWritePair(&base[i0], &base[i0 + 1], out0, out1,
+                                      mean, stddev);
                 } else {
                     // Odd last element: single sample.
                     PhiloxEngine eng(seed, ctr);
@@ -150,24 +186,7 @@ void RandNCUDA(const Tensor& dst, double mean, double stddev,
                     PhiloxEngine::Output out, out2;
                     eng(out);
                     eng2(out2);
-                    if constexpr (std::is_same_v<scalar_t, double>) {
-                        double du1 = philox_uniform_double_u64(out[0],
-                                                               out[1]);
-                        double du2 = philox_uniform_double_u64(out2[0],
-                                                               out2[1]);
-                        double dn1, dn2;
-                        philox_box_muller_double(du1, du2, dn1, dn2);
-                        base[i0] = static_cast<scalar_t>(mean +
-                                                         dn1 * stddev);
-                    } else {
-                        float u1 = philox_uniform_float_u32(out[0]);
-                        float u2 = philox_uniform_float_u32(out2[0]);
-                        float nn1, nn2;
-                        philox_box_muller(u1, u2, nn1, nn2);
-                        base[i0] = static_cast<scalar_t>(
-                            static_cast<float>(mean) +
-                            nn1 * static_cast<float>(stddev));
-                    }
+                    BoxMullerWriteSingle(&base[i0], out, out2, mean, stddev);
                 }
             });
         } else {
@@ -185,53 +204,14 @@ void RandNCUDA(const Tensor& dst, double mean, double stddev,
                         PhiloxEngine::Output out0, out1;
                         eng0(out0);
                         eng1(out1);
-                        if constexpr (std::is_same_v<scalar_t, double>) {
-                            double du1 = philox_uniform_double_u64(
-                                out0[0], out0[1]);
-                            double du2 = philox_uniform_double_u64(
-                                out1[0], out1[1]);
-                            double dn1, dn2;
-                            philox_box_muller_double(du1, du2, dn1, dn2);
-                            *p0 = static_cast<scalar_t>(mean +
-                                                        dn1 * stddev);
-                            *p1 = static_cast<scalar_t>(mean +
-                                                        dn2 * stddev);
-                        } else {
-                            float u1 = philox_uniform_float_u32(out0[0]);
-                            float u2 = philox_uniform_float_u32(out1[0]);
-                            float nn1, nn2;
-                            philox_box_muller(u1, u2, nn1, nn2);
-                            *p0 = static_cast<scalar_t>(
-                                static_cast<float>(mean) +
-                                nn1 * static_cast<float>(stddev));
-                            *p1 = static_cast<scalar_t>(
-                                static_cast<float>(mean) +
-                                nn2 * static_cast<float>(stddev));
-                        }
+                        BoxMullerWritePair(p0, p1, out0, out1, mean, stddev);
                     } else {
                         PhiloxEngine eng(seed, ctr);
                         PhiloxEngine eng2(seed, ctr + 1);
                         PhiloxEngine::Output out, out2;
                         eng(out);
                         eng2(out2);
-                        if constexpr (std::is_same_v<scalar_t, double>) {
-                            double du1 = philox_uniform_double_u64(
-                                out[0], out[1]);
-                            double du2 = philox_uniform_double_u64(
-                                out2[0], out2[1]);
-                            double dn1, dn2;
-                            philox_box_muller_double(du1, du2, dn1, dn2);
-                            *p0 = static_cast<scalar_t>(mean +
-                                                        dn1 * stddev);
-                        } else {
-                            float u1 = philox_uniform_float_u32(out[0]);
-                            float u2 = philox_uniform_float_u32(out2[0]);
-                            float nn1, nn2;
-                            philox_box_muller(u1, u2, nn1, nn2);
-                            *p0 = static_cast<scalar_t>(
-                                static_cast<float>(mean) +
-                                nn1 * static_cast<float>(stddev));
-                        }
+                        BoxMullerWriteSingle(p0, out, out2, mean, stddev);
                     }
                 });
         }
