@@ -38,7 +38,7 @@
 | 工具 | 版本 | 用途 |
 |---|---|---|
 | CMake | 4.3.0 | 构建 |
-| CUDA | 13.2 | GPU 后端 |
+| CUDA | 13.3 | GPU 后端（nvcc 主机编译器钉到 g++-15：CUDA 13.x 不接受 GCC ≥ 16 的 libstdc++） |
 | clang-format | 系统自带 | 代码格式（Google style） |
 | clang-tidy | 系统自带 | 静态检查 |
 | git-cliff | 2.13.1 | changelog |
@@ -517,10 +517,8 @@ ztensor/
 │   │   └── TensorFactories.cpp        # empty/zeros/ones/full/arange/eye/like/from_blob
 │   └── utility/
 │       └── Log.cpp                    # Logger 实现
-├── tests/                             # GoogleTest（首期可手写 main，二期引入 gtest）
-│   ├── test_tensor.cpp
-│   ├── test_factory.cpp
-│   └── test_kernel.cpp
+├── tests/                             # GoogleTest（gtest 已在期 3 落地，单文件 sanity_test.cpp）
+│   └── sanity_test.cpp                # 实际文件；规划期的 test_{tensor,factory,kernel}.cpp 未采用
 ├── examples/
 │   └── basic.cpp
 ├── cmake/
@@ -667,42 +665,42 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 ## 8. 实施分期（从易到难，每期可独立编译验证）
 
-### 期 1：基建（无 CUDA 也能编）
+### 期 1：基建（无 CUDA 也能编）✅
 
 **产出**：空库能构建，工具链就位。
 
-- [ ] `CMakeLists.txt`（顶层 + `src/CMakeLists.txt`）
-- [ ] `cmake/ZtWarnings.cmake`（`-Wall -Wextra -Werror`）
-- [ ] `.clang-format` / `.clang-tidy`
-- [ ] `cliff.toml` + `CHANGELOG.md` 初始
-- [ ] `.gitignore`（`build/`、`*.o`、`compile_commands.json` 等）
-- [ ] `README.md`（构建说明）
-- [ ] 公共头骨架：`ScalarType.h`、`Device.h`、`TensorOptions.h`、`Layout.h`、`MemoryFormat.h`、`ArrayRef.h`、`SmallVector.h`
-- [ ] `utility/Log.{h,cpp}`（spdlog 封装 + `Logger::Init`）
-- [ ] 验证：一个 `examples/basic.cpp` 打印日志 + 构造空 `TensorOptions`，`cmake -B build && cmake --build build` 通过且 `-Werror` 无报错。
+- [x] `CMakeLists.txt`（顶层 + `src/CMakeLists.txt`）
+- [x] `cmake/ZtWarnings.cmake`（`-Wall -Wextra -Werror`）
+- [x] `.clang-format` / `.clang-tidy`
+- [x] `cliff.toml` + `CHANGELOG.md` 初始
+- [x] `.gitignore`（`build/`、`*.o`、`compile_commands.json` 等）
+- [x] `README.md`（构建说明）
+- [x] 公共头骨架：`ScalarType.h`、`Device.h`、`TensorOptions.h`、`Layout.h`、`MemoryFormat.h`、`ArrayRef.h`、`SmallVector.h`
+- [x] `utility/Log.{h,cpp}`（spdlog 封装 + `Logger::Init`）
+- [x] 验证：一个 `examples/basic.cpp` 打印日志 + 构造空 `TensorOptions`，`cmake -B build && cmake --build build` 通过且 `-Werror` 无报错。
 
-### 期 2：Tensor 语义（CPU 单后端）
+### 期 2：Tensor 语义（CPU 单后端）✅
 
 **产出**：CPU 上能创建、切片、拷贝 tensor。
 
-- [ ] `Blob.{h,cpp}` + `MemoryManager{.h,.cpp,CPU.cpp}`（CPU 路径）
-- [ ] `Tensor.{h,cpp}` 五元组 + 构造/赋值（含 Open3D 的 `&`/`&&` ref-qualifier 深/浅拷贝区分）
-- [ ] 工厂：`empty/zeros/ones/full/eye/arange/from_blob/empty_like`
-- [ ] 形状操作：`contiguous/view/reshape/permute/transpose/slice/clone`（纯 shape，复用 blob）
-- [ ] `copy_` / `to`（CPU 内）
-- [ ] 验证：`examples/basic.cpp` 做 `auto t = zt::ones({2,3}); auto v = t.view({6});` 打印 sizes/data。
+- [x] `Blob.{h,cpp}` + `MemoryManager{.h,.cpp,CPU.cpp}`（CPU 路径）
+- [x] `Tensor.{h,cpp}` 五元组 + 构造/赋值（含 Open3D 的 `&`/`&&` ref-qualifier 深/浅拷贝区分）
+- [x] 工厂：`empty/zeros/ones/full/eye/arange/from_blob/empty_like`
+- [x] 形状操作：`contiguous/view/reshape/permute/transpose/slice/clone`（纯 shape，复用 blob）
+- [x] `copy_` / `to`（CPU 内）
+- [x] 验证：`examples/basic.cpp` 做 `auto t = zt::ones({2,3}); auto v = t.view({6});` 打印 sizes/data。
 
-### 期 3：CPU 算子
+### 期 3：CPU 算子 ✅
 
 **产出**：完整 CPU 库。
 
-- [ ] `Dispatch.h`（`DISPATCH_SCALARTYPE_TO_TEMPLATE`）
-- [ ] `Indexer.h`（`TensorRef` / `OffsetCalculator` / `Indexer`）
-- [ ] `ParallelFor.{h,cpp}`（CPU 路径，OpenMP grid-stride）
-- [ ] 算子四件套：`BinaryEW`（add/sub/mul/div）、`UnaryEW`（neg）、`Fill`（fill_/zero_）、`Copy`（contiguous）、`Reduction`（sum/mean/max/min）
-- [ ] `Tensor` 成员方法 + 自由运算符三重载挂接算子
-- [ ] 单元测试（首期手写 assert main；二期换 GoogleTest）
-- [ ] 验证：`zt::ones({4,4}).add(zt::ones({4,4})).sum()` 等价 NumPy 结果。
+- [x] `Dispatch.h`（`DISPATCH_SCALARTYPE_TO_TEMPLATE`）
+- [x] `Indexer.h`（`TensorRef` / `OffsetCalculator` / `Indexer`）
+- [x] `ParallelFor.{h,cpp}`（CPU 路径，OpenMP grid-stride）
+- [x] 算子四件套：`BinaryEW`（add/sub/mul/div）、`UnaryEW`（neg）、`Fill`（fill_/zero_）、`Copy`（contiguous）、`Reduction`（sum/mean/max/min）
+- [x] `Tensor` 成员方法 + 自由运算符三重载挂接算子
+- [x] 单元测试（GoogleTest 已在期 3 提前落地，见 `tests/sanity_test.cpp`）
+- [x] 验证：`zt::ones({4,4}).add(zt::ones({4,4})).sum()` 等价 NumPy 结果（`Acceptance.Phase3OnesAddOnesSum`）。
 
 ### 期 4：CUDA 后端 ✅
 
@@ -726,10 +724,10 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 - [ ] 索引（`operator[]`、高级索引、`TensorKey`）
 - [ ] matmul / mm / addmm（需 cuBLAS + Eigen）
-- [ ] Half / BFloat16
+- [ ] Half / BFloat16（`ScalarType::Half` 已在枚举里占位，但无对应 C++ 类型实现）
 - [ ] `rand` / 随机数引擎
 - [ ] DLPack 互操作（零拷贝与 PyTorch/NumPy）
-- [ ] GoogleTest + sanitizers（`-DZT_ENABLE_SANITIZER=address`）
+- [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
 - [ ] `MemoryManagerCached`（CUDA 内存池）
 - [ ] Python 绑定（pybind11，可选）
 
@@ -763,16 +761,16 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | `-Werror` 在不同编译器/版本下警告差异 | CI/local 编不过 | `cmake/ZtWarnings.cmake` 用 `COMPILE_LANG_AND_ID` generator-expression 分工具链配置；必要时局部 `-Wno-xxx` |
 | CMake 4.x 移除了若干兼容策略 | 配置失败 | 不使用已废弃的 `cmake_minimum_required < 3.5` 策略；本项目目标 3.18+ |
 | strides 元素数 vs 字节差异 | 与 PyTorch 混用时易混淆 | 文档显式说明；提供 `nbytes()`/`element_size()` 明确查询；测试覆盖 |
-| CUDA 13.2 + clang-tidy 对 `.cu` 支持 | tidy 报错 | 首期 clang-tidy 仅作用于 `.cpp/.h`，`.cu` 后期再加 |
+| CUDA 13.x + clang-tidy 对 `.cu` 支持 | tidy 报错 | 首期 clang-tidy 仅作用于 `.cpp/.h`，`.cu` 后期再加 |
 
 ---
 
 ## 11. 验收标准（Definition of Done）
 
 期 1 完成：
-- [ ] `cmake -B build && cmake --build build` 在无 CUDA 下成功，零警告。
-- [ ] `clang-format --dry-run -Werror` 全仓库通过。
-- [ ] `git-cliff --unreleased` 能输出 changelog 片段。
+- [x] `cmake -B build && cmake --build build` 在无 CUDA 下成功，零警告。
+- [x] `clang-format --dry-run -Werror` 全仓库通过（覆盖 `.h`/`.cpp`/`.cu`）。
+- [x] `git-cliff --unreleased` 能输出 changelog 片段。
 
 期 4 完成（首期交付）：
 - [x] CPU + CUDA 双后端，下列全部通过且数值与 NumPy 一致：
