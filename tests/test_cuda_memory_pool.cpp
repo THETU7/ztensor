@@ -5,7 +5,7 @@
 //
 // These tests exercise the four-tier dispatcher (CudaMemoryPool) and its
 // public lifecycle/statistics surface. The per-thread stream + event pool
-// primitives (E-1/E-2) are covered by test_cuda_stream.cu; the existing
+// primitives (E-1/E-2) are covered by test_cuda_stream.cpp; the existing
 // test_cuda.cpp (41 cases) doubles as the transparency regression — every
 // CUDA allocation there now flows through the pool.
 //

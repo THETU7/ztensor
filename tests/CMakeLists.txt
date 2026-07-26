@@ -52,13 +52,13 @@ target_link_libraries(zt_sanity_test PRIVATE zt::ztensor GTest::gtest)
 target_include_directories(zt_sanity_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 zt_target_set_warnings(zt_sanity_test)
 
-# CUDA-specific tests compiled with NVCC so cudaStream_t / cudaEvent_t are
-# visible.  Added as CUDA sources so CMake routes them through the CUDA
-# compiler.
+# CUDA-specific tests that use the runtime API (cudaStream_t / cudaEvent_t)
+# directly.  Compiled by the host compiler with CUDA runtime includes.
 if(BUILD_CUDA_MODULE)
     target_sources(zt_sanity_test PRIVATE
-        test_cuda_stream.cu
-        test_cuda_memory_pool.cu)
+        test_cuda_stream.cpp
+        test_cuda_memory_pool.cpp)
+    target_link_libraries(zt_sanity_test PRIVATE CUDA::cudart)
 endif()
 
 include(GoogleTest)

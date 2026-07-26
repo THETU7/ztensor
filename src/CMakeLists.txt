@@ -62,16 +62,18 @@ set(_zt_sources
 add_library(ztensor ${_zt_sources})
 add_library(zt::ztensor ALIAS ztensor)
 
-# CUDA backend sources (only compiled when BUILD_CUDA_MODULE is on). NVCC
-# builds them as CUDA objects; the host code in .cpp/.h is unaffected.
+# CUDA backend sources (only compiled when BUILD_CUDA_MODULE is on).
+# Runtime-only .cpp files are compiled by the host compiler and include
+# <cuda_runtime.h> through BUILD_CUDA_MODULE-gated headers. Kernel .cu
+# files are compiled by NVCC and contain __global__ / <<<>>> syntax.
 if(BUILD_CUDA_MODULE)
     set(_zt_cuda_sources
-        core/cuda/CUDAUtils.cu
-        core/cuda/CUDAStreamContext.cu
-        core/cuda/CUDAEventPool.cu
-        core/cuda/CudaMemoryPool.cu
-        core/cuda/MemoryManagerCUDA.cu
-        core/cuda/TensorCUDA.cu
+        core/cuda/CUDAUtils.cpp
+        core/cuda/CUDAStreamContext.cpp
+        core/cuda/CUDAEventPool.cpp
+        core/cuda/CudaMemoryPool.cpp
+        core/cuda/MemoryManagerCUDA.cpp
+        core/cuda/TensorCUDA.cpp
         kernel/cuda/FillCUDA.cu
         kernel/cuda/BinaryEWCUDA.cu
         kernel/cuda/UnaryEWCUDA.cu

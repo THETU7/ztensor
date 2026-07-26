@@ -8,19 +8,19 @@
 //   * Plain C++ TUs (every .cpp, plus the headers they pull in). Only the
 //     ZT_HOST_DEVICE annotation is visible here. None of the CUDA host-side
 //     helpers (CUDAScopedDevice, cuda::GetStream, ZT_CUDA_CHECK, ...) are
-//     declared, so the CPU-only build — and every non-.cu TU in the CUDA
+//     declared, so the CPU-only build — and every non-kernel TU in the CUDA
 //     build — stays free of any CUDA header dependency.
 //
-//   * NVCC TUs (.cu, compiled only under BUILD_CUDA_MODULE). __CUDACC__ is
-//     defined, so the full CUDA surface is exposed: the runtime header, the
+//   * CUDA-enabled TUs (compiled only under BUILD_CUDA_MODULE). BUILD_CUDA_MODULE
+//     is defined, so the full CUDA surface is exposed: the runtime header, the
 //     ZT_CUDA_CHECK / ZT_CUDA_GET_LAST_ERROR macros, the CUDAScopedDevice RAII
 //     guard, and the cuda:: helpers (DeviceCount, Synchronize, GetStream, ...).
-//     The out-of-line definitions live in CUDAUtils.cu.
+//     The out-of-line definitions live in CUDAUtils.cpp.
 //
-// Rule of thumb: CUDA host helpers are #ifdef'd on __CUDACC__ (not merely
-// BUILD_CUDA_MODULE). They must never be visible to a .cpp TU, because
-// cudaStream_t / cudaError_t would then be undefined types. Only .cu files
-// ever call them.
+// Rule of thumb: CUDA host helpers are #ifdef'd on BUILD_CUDA_MODULE. They
+// are never visible in a CPU-only build; in a CUDA build the host compiler
+// sees them too (with -I/usr/local/cuda/include). The __CUDACC__ guard is
+// reserved for code containing actual kernel syntax (__global__, <<<>>>).
 
 #pragma once
 
@@ -34,9 +34,9 @@
 #define ZT_HOST_DEVICE
 #endif
 
-#ifdef __CUDACC__
+#ifdef BUILD_CUDA_MODULE
 // ──────────────────────────────────────────────────────────────────────────
-// CUDA host-side helpers (visible only to .cu TUs).
+// CUDA host-side helpers (visible under BUILD_CUDA_MODULE).
 // ──────────────────────────────────────────────────────────────────────────
 #include <cuda_runtime.h>
 
@@ -71,7 +71,7 @@ namespace zt {
 // CUDA current device is set for the lifetime of the guard and restored on
 // destruction. Copy/move disabled (matches Open3D's CUDAScopedDevice).
 //
-// Implemented out-of-line in CUDAUtils.cu.
+// Implemented out-of-line in CUDAUtils.cpp.
 class CUDAScopedDevice {
 public:
     explicit CUDAScopedDevice(int device_id);
@@ -87,7 +87,7 @@ private:
 namespace cuda {
 
 // [[noreturn]] helper used by the ZT_CUDA_CHECK / ZT_CUDA_GET_LAST_ERROR
-// macros. Defined in CUDAUtils.cu so the macros expand to a plain call.
+// macros. Defined in CUDAUtils.cpp so the macros expand to a plain call.
 [[noreturn]] void __ThrowCudaError(cudaError_t err,
                                    const char* expr,
                                    const char* file,
@@ -107,7 +107,7 @@ void Synchronize();
 // if it is out of range.
 void AssertCUDADeviceAvailable(int device_id);
 
-// The CUDA current device (cudaGetDevice). Defined in CUDAUtils.cu.
+// The CUDA current device (cudaGetDevice). Defined in CUDAUtils.cpp.
 int GetDevice();
 
 // The legacy default stream (always 0). Retained for code that must
@@ -124,4 +124,4 @@ inline cudaStream_t GetStream() { return GetCurrentStream(); }
 
 }  // namespace zt
 
-#endif  // __CUDACC__
+#endif  // BUILD_CUDA_MODULE

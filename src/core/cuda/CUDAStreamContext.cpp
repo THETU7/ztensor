@@ -30,7 +30,7 @@ void WaitForStream(cudaStream_t execution_stream,
 
     // Delegate to bridgeStreams which uses a pooled event edge
     // (cudaEventRecord + cudaStreamWaitEvent) with a host-sync fallback
-    // on failure (see CUDAEventPool.cu).
+    // on failure (see CUDAEventPool.cpp).
     bridgeStreams(dependency_stream, execution_stream);
 }
 

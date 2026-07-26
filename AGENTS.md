@@ -45,7 +45,7 @@ treating anything as done.
 > ⚠️ **CUDA host compiler must be g++-15** (not clang++ or the system g++-16):
 > CUDA 13.x's nvcc rejects GCC ≥ 16's libstdc++ ("unsupported GNU version!
 > gcc versions later than 15 are not supported") and current clang as a host.
-> The host compiler only compiles `.cu` host-side code; the `.cpp/.h` code is
+> The host compiler only compiles kernel `.cu` host-side code; the `.cpp/.h` code is
 > still clang-first via `CMAKE_CXX_COMPILER=clang++`.
 
 > ⚠️ **Sandbox caveat:** in this environment the shell `PATH` is shadowed by
@@ -107,13 +107,13 @@ env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target cover
 ```
 include/ztensor/zt/   public headers (Tensor.h, TensorKey.h, Blob.h, TensorFactories.h, ...)
 src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal header)
-src/core/cuda/         CUDAUtils.{h,cu} — ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4; GetStream forwards to thread-local current stream per §8.5.E)
-src/core/cuda/         CUDAStreamContext.{h,cu} — per-thread current stream + CUDAStreamGuard + WaitForStream (phase 5 §8.5.E E-1, __CUDACC__-gated)
-src/core/cuda/         CUDAEventPool.{h,cu} — pooled cudaEventDisableTiming events + bridgeStreams (phase 5 §8.5.E E-2, __CUDACC__-gated)
-src/core/cuda/         CudaMemoryPool.{h,cu} — four-tier cache dispatcher (slab/bucketed/async/direct) — public entry for CUDA alloc (phase 5 §8.5.E E-3c)
-src/core/tensor/cuda/internal/  SizeBucketedPool.hpp, GPUSlabAllocator.hpp, DeferredFreeQueue.hpp (phase 5 §8.5.E E-3, header-only, __CUDACC__-gated)
-src/core/cuda/         MemoryManagerCUDA.cu — thin shim → CudaMemoryPool (alloc/free); cudaMemcpyAsync path unchanged (phase 4, §8.5.E)
-src/core/cuda/         TensorCUDA.cu — CUDA-side Tensor methods (cuda(), copy_, etc.)
+src/core/cuda/         CUDAUtils.{h,.cpp} — ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4; GetStream forwards to thread-local current stream per §8.5.E)
+src/core/cuda/         CUDAStreamContext.{h,.cpp} — per-thread current stream + CUDAStreamGuard + WaitForStream (phase 5 §8.5.E E-1, BUILD_CUDA_MODULE-gated)
+src/core/cuda/         CUDAEventPool.{h,.cpp} — pooled cudaEventDisableTiming events + bridgeStreams (phase 5 §8.5.E E-2, BUILD_CUDA_MODULE-gated)
+src/core/cuda/         CudaMemoryPool.{h,.cpp} — four-tier cache dispatcher (slab/bucketed/async/direct) — public entry for CUDA alloc (phase 5 §8.5.E E-3c)
+src/core/tensor/cuda/internal/  SizeBucketedPool.hpp, GPUSlabAllocator.hpp, DeferredFreeQueue.hpp (phase 5 §8.5.E E-3, header-only, BUILD_CUDA_MODULE-gated)
+src/core/cuda/         MemoryManagerCUDA.cpp — thin shim → CudaMemoryPool (alloc/free); cudaMemcpyAsync path unchanged (phase 4, §8.5.E)
+src/core/cuda/         TensorCUDA.cpp — CUDA-side Tensor methods (cuda(), copy_, etc.)
 src/core/ParallelFor.h     ParallelFor template + ElementWiseKernel_/ParallelForCUDA_ (CUDA path under __CUDACC__)
 src/core/AdvancedIndexing.{h,cpp}  AdvancedIndexPreprocessor + AdvancedIndexer (phase 5 indexing)
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
@@ -258,14 +258,14 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-15` when enabling CUDA; the `.cpp/.h`
   code is still clang-first via `CMAKE_CXX_COMPILER=clang++`. nvcc itself must
   be on `PATH` (add `/usr/local/cuda/bin` to the `env -i` PATH).
-- **CUDA host helpers are `__CUDACC__`-gated, not `BUILD_CUDA_MODULE`-gated**:
-  `CUDAUtils.h` declares `CUDAScopedDevice` / `cuda::GetStream` /
-  `ZT_CUDA_CHECK` only under `#ifdef __CUDACC__`, because they reference
-  `cudaStream_t`/`cudaError_t`. `BUILD_CUDA_MODULE` is defined for **every** TU
-  in a CUDA build (it propagates from the public target), so gating on it would
-  expose those CUDA types to `.cpp` TUs and fail to compile. Only `.cu` files
-  call the helpers; `.cpp` files dispatch on `is_cuda()` and forward to the
-  `*CUDA` symbol (declared under `BUILD_CUDA_MODULE` in the op headers).
+- **CUDA runtime helpers are `BUILD_CUDA_MODULE`-gated, kernel code is `__CUDACC__`-gated**:
+  Runtime helpers (`CUDAScopedDevice`, `cuda::GetStream`, `ZT_CUDA_CHECK`,
+  `CudaMemoryPool`, etc.) are declared under `#ifdef BUILD_CUDA_MODULE` so both
+  `.cpp` and `.cu` TUs in a CUDA build can use them. `.cpp` TUs include
+  `<cuda_runtime.h>` via the host compiler with `-I/usr/local/cuda/include`.
+  `__CUDACC__` is reserved exclusively for code containing kernel syntax
+  (`__global__`, `__device__`, `<<<>>>`) that only nvcc can compile
+  (`ParallelFor.h`'s `ElementWiseKernel_`, `Indexer.h`'s `ZT_HOST_DEVICE`).
 - **No shared CPU/CUDA element-functor headers (ODR hazard)**: the per-element
   copy-with-cast body is duplicated in `CopyCPU.cpp` (host lambda) and
   `CopyCUDA.cu` (`__device__` lambda) rather than shared via a templated
@@ -311,7 +311,7 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   and integer matmul are rejected. Eigen/CUDA-Eigen warnings are silenced with
   `target_include_directories(... SYSTEM PRIVATE ${EIGEN3_INCLUDE_DIR})`.
 - **CUDA cache allocator (`CudaMemoryPool`, DESIGN §8.5.E)**: `CUDA_Malloc`/
-  `CUDA_Free` in `MemoryManagerCUDA.cu` are thin shims over
+  `CUDA_Free` in `MemoryManagerCUDA.cpp` are thin shims over
   `CudaMemoryPool::allocate/deallocate(bytes, stream)` — the four-tier
   dispatcher (slab ≤256KB → bucketed ≤16GB → `cudaMallocAsync` → `cudaMalloc`).
   `cudaMemcpyAsync` is **not** pooled (only alloc/free are). Transparency is
@@ -320,9 +320,9 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   bypasses the pool and falls back to direct `cudaMalloc`/`cudaFree` (use this
   under ASan or for baseline benchmarks — pooled reuse otherwise triggers
   use-after-free false positives). `cuda::GetStream()` now reads a
-  **thread-local** current stream (`CUDAStreamContext.cu`, default = legacy
+  **thread-local** current stream (`CUDAStreamContext.cpp`, default = legacy
   default stream 0, so existing single-stream behavior is preserved); the 4
-  call sites (`MemoryManagerCUDA.cu`×3, `ParallelFor.h`×1, `MatMulCUDA.cu`×1)
+  call sites (`MemoryManagerCUDA.cpp`×3, `ParallelFor.h`×1, `MatMulCUDA.cu`×1)
   pick this up with zero source changes. **Never** call `cudaStreamDestroy`
   without first calling `CudaMemoryPool::release_stream(s)` (or
   `Tensor::ShutdownMemoryPool()` at program end) — live allocations tagged to

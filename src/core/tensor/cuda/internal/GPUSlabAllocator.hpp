@@ -18,12 +18,12 @@
 //
 // Modeled on LichtFeld-Studio's GPUSlabAllocator.
 //
-// This header is visible only to NVCC TUs (.cu files) via #ifdef __CUDACC__
+// This header is visible only when BUILD_CUDA_MODULE is enabled
 // (same guard discipline as CUDAUtils.h / CUDAEventPool.h).
 
 #pragma once
 
-#ifdef __CUDACC__
+#ifdef BUILD_CUDA_MODULE
 
 #include <cuda_runtime.h>
 
@@ -359,4 +359,4 @@ inline GPUSlabAllocator& GPUSlabAllocator::instance() {
 
 }  // namespace zt
 
-#endif  // __CUDACC__
+#endif  // BUILD_CUDA_MODULE

@@ -3,13 +3,13 @@
 // Per-thread CUDA stream state and RAII guard. Modeled on LichtFeld-Studio's
 // cuda_stream_context.hpp and PyTorch's CUDAStreamGuard.
 //
-// This header is visible only to NVCC TUs (.cu files) via #ifdef __CUDACC__;
+// This header is visible only when BUILD_CUDA_MODULE is enabled;
 // .cpp TUs never see cudaStream_t or any of the declarations below (same guard
 // discipline as CUDAUtils.h).
 
 #pragma once
 
-#ifdef __CUDACC__
+#ifdef BUILD_CUDA_MODULE
 
 #include <cuda_runtime.h>
 
@@ -68,4 +68,4 @@ private:
 }  // namespace cuda
 }  // namespace zt
 
-#endif  // __CUDACC__
+#endif  // BUILD_CUDA_MODULE
