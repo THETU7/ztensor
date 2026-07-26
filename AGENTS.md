@@ -30,7 +30,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
-| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): rand (§8.5.C, Philox), DLPack (§8.5.D), MemoryManagerCached (§8.5.E), Python bindings (§8.5.F, pybind11) |
+| 5. Polish | 🔶 indexing done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); rand (§8.5.C, ✅ done — Philox); DLPack (§8.5.D, ✅ done); **still open** (each broken into an executable micro-plan in DESIGN.md §8.5): MemoryManagerCached (§8.5.E — four-tier cache allocator + multi-stream infra, LichtFeld/PyTorch-informed), Python bindings (§8.5.F, pybind11) |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.
@@ -107,8 +107,12 @@ env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target cover
 ```
 include/ztensor/zt/   public headers (Tensor.h, TensorKey.h, Blob.h, TensorFactories.h, ...)
 src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal header)
-src/core/CUDAUtils.{h,cu}   ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4)
-src/core/MemoryManagerCUDA.cu  cudaMalloc/cudaFree/cudaMemcpyAsync (phase 4)
+src/core/CUDAUtils.{h,cu}   ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4; GetStream forwards to thread-local current stream per §8.5.E)
+src/core/CUDAStreamContext.{h,cu}  per-thread current stream + CUDAStreamGuard + WaitForStream (phase 5 §8.5.E E-1, __CUDACC__-gated)
+src/core/CUDAEventPool.{h,cu}  pooled cudaEventDisableTiming events + bridgeStreams (phase 5 §8.5.E E-2, __CUDACC__-gated)
+src/core/CudaMemoryPool.{h,cu}  four-tier cache dispatcher (slab/bucketed/async/direct) — public entry for CUDA alloc (phase 5 §8.5.E E-3c)
+src/core/tensor/internal/  SizeBucketedPool.hpp, GPUSlabAllocator.hpp, DeferredFreeQueue.hpp (phase 5 §8.5.E E-3, header-only, __CUDACC__-gated)
+src/core/MemoryManagerCUDA.cu  thin shim → CudaMemoryPool (alloc/free); cudaMemcpyAsync path unchanged (phase 4, §8.5.E)
 src/core/ParallelFor.h     ParallelFor template + ElementWiseKernel_/ParallelForCUDA_ (CUDA path under __CUDACC__)
 src/core/AdvancedIndexing.{h,cpp}  AdvancedIndexPreprocessor + AdvancedIndexer (phase 5 indexing)
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
@@ -130,6 +134,7 @@ tests/test_half.cpp             Half (float16): conversion, arithmetic, tensor o
 tests/test_bfloat16.cpp         BFloat16: conversion, arithmetic, tensor ops, reductions
 tests/test_matmul.cpp           matmul/mm/bmm/addmm (2D, batched, batch-broadcast, 1D operands)
 tests/test_cuda.cpp             CUDA backend (only compiled under BUILD_CUDA_MODULE)
+tests/test_cuda_memory_pool.cpp CUDA cache allocator (§8.5.E): hit-rate, slab/bucket routing, multi-stream reuse, release_stream lifecycle, env disable (only compiled under BUILD_CUDA_MODULE)
 examples/basic.cpp      phase demo
 docs/DESIGN.md          the spec — read it
 ```
@@ -301,6 +306,26 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   `CUBLAS_COMPUTE_16F`, which requires half-precision alpha/beta). BFloat16
   and integer matmul are rejected. Eigen/CUDA-Eigen warnings are silenced with
   `target_include_directories(... SYSTEM PRIVATE ${EIGEN3_INCLUDE_DIR})`.
+- **CUDA cache allocator (`CudaMemoryPool`, DESIGN §8.5.E)**: `CUDA_Malloc`/
+  `CUDA_Free` in `MemoryManagerCUDA.cu` are thin shims over
+  `CudaMemoryPool::allocate/deallocate(bytes, stream)` — the four-tier
+  dispatcher (slab ≤256KB → bucketed ≤16GB → `cudaMallocAsync` → `cudaMalloc`).
+  `cudaMemcpyAsync` is **not** pooled (only alloc/free are). Transparency is
+  load-bearing: `Blob`/`Tensor`/`MemoryManager` are unchanged, so the existing
+  CUDA tests double as the regression gate. Env `ZT_DISABLE_CUDA_CACHE=1`
+  bypasses the pool and falls back to direct `cudaMalloc`/`cudaFree` (use this
+  under ASan or for baseline benchmarks — pooled reuse otherwise triggers
+  use-after-free false positives). `cuda::GetStream()` now reads a
+  **thread-local** current stream (`CUDAStreamContext.cu`, default = legacy
+  default stream 0, so existing single-stream behavior is preserved); the 4
+  call sites (`MemoryManagerCUDA.cu`×3, `ParallelFor.h`×1, `MatMulCUDA.cu`×1)
+  pick this up with zero source changes. **Never** call `cudaStreamDestroy`
+  without first calling `CudaMemoryPool::release_stream(s)` (or
+  `Tensor::ShutdownMemoryPool()` at program end) — live allocations tagged to
+  that stream would otherwise leave dangling handles. Cross-stream block reuse
+  goes through `bridgeStreams(from, to)` (pooled `cudaEventDisableTiming` edge
+  → `cudaStreamWaitEvent`, host-sync fallback), never a raw reuse — same-stream
+  reuse is the only fast path.
 
 ## Testing
 
@@ -329,6 +354,7 @@ each case as its own ctest entry.
 | `test_bfloat16.cpp` | BFloat16: round-trip, special values, numeric_limits, arithmetic, tensor ops, reductions |
 | `test_matmul.cpp` | matmul/mm/bmm/addmm: 2D GEMM, non-contiguous, Half, batched, batch-broadcast, 1D operands, addmm beta/alpha, error paths, free functions |
 | `test_cuda.cpp` | CUDA backend (`#ifdef BUILD_CUDA_MODULE`): device transfer, factories, arithmetic, fill, copy cast, reductions, CUDA indexing, CUDA Half/BFloat16, CUDA matmul (mm/bmm/matmul/addmm, native Half) |
+| `test_cuda_memory_pool.cpp` | CUDA cache allocator (§8.5.E, `#ifdef BUILD_CUDA_MODULE`): `CudaStream.*`, `CudaEventPool.*`, `CudaMemPool.*` (hit-rate, slab/bucket routing, multi-stream reuse, release_stream lifecycle, env disable, PrintStats) |
 
 Add new tests in the file that matches the module being tested. Run via
 `ctest --test-dir build` or directly with `./build/tests/zt_sanity_test`.

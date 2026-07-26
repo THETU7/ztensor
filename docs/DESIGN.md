@@ -239,7 +239,19 @@ MemoryManager（静态门面）
 
 统一接口：`Malloc(byte_size, device) / Free(ptr, device) / Memcpy(dst, src, bytes)` + 便捷 `MemcpyFromHost / MemcpyToHost`。`Memcpy` 手动枚举 `(src,dst) ∈ {CPU,CUDA}²` 决定用哪端管理器。
 
-> 首期**不实现** `MemoryManagerCached`（Open3D 的缓存装饰器），留待性能优化阶段。
+> §8.5.E 在 CUDA 后端插入一层 **`CudaMemoryPool`** 缓存装饰器，位于 `MemoryManagerCUDA` 与驱动之间：
+>
+> ```
+> MemoryManager::Malloc/Free(device=cuda)
+>   └─ CUDA_Malloc / CUDA_Free         (src/core/MemoryManagerCUDA.cu, thin shim)
+>        └─ CudaMemoryPool::allocate/deallocate(bytes, stream)   [§8.5.E]
+>              ├─ ≤256KB  → GPUSlabAllocator       (11 个 power-of-2 size class, slab+per-stream free-list)
+>              ├─ ≤16GB   → SizeBucketedPool       (128 个对数桶, stream-tagged LIFO cache)
+>              ├─ >16GB / miss → cudaMallocAsync   (驱动级 stream-ordered 池, ReleaseThreshold=64MB)
+>              └─ 兜底    → cudaMalloc             (直接分配)
+> ```
+>
+> CPU 的 `malloc/free` 已快，**不**池化。`CudaMemoryPool` 对 `MemoryManager` 门面与 `Blob`/`Tensor` **完全透明**——`CUDA_Malloc`/`CUDA_Free` 仍是 `MemoryManager.cpp` 里唯一的 CUDA 入口符号，仅内部实现换成查池。开关 `ZT_DISABLE_CUDA_CACHE=1`（env）退回直 `cudaMalloc`/`cudaFree`。
 
 ### 4.5 ScalarType / Device / TensorOptions
 
@@ -739,7 +751,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] Half / BFloat16 —— 见 §8.5.B（✅ 已实现）
 - [ ] `rand` / 随机数引擎 —— 见 §8.5.C
 - [ ] DLPack 互操作 —— 见 §8.5.D
-- [ ] `MemoryManagerCached`（CUDA 内存池）—— 见 §8.5.E
+- [ ] `MemoryManagerCached`（CUDA 内存池，四层缓存分配器 + 多流基础设施）—— 见 §8.5.E
 - [ ] Python 绑定（pybind11，可选）—— 见 §8.5.F
 - [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
 
@@ -808,13 +820,13 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 | 项 | 决策 |
 |---|---|
-| **依赖** | **无新依赖**（纯优化）。移植 Open3D `MemoryManagerCached`（`open3d/core/MemoryManagerCached.{h,cpp}`）——`MemoryManager` 的**装饰器**：缓存 `cudaMalloc`/`cudaFree` 调用，按 size-bucket 复用空闲块。 |
-| **范围** | 仅 **CUDA 后端**（CPU 的 malloc/free 已快，无池化）。`MemoryManagerCached` 实现 `MemoryManagerCUDA` 的同接口（Malloc/Free/Memcpy），内部维护 `unordered_map<size_t, vector<void*>>` 空闲池 + mutex。Malloc 先查池（size ≥ 请求的复用，LIFO），miss 则 `cudaMalloc`；Free 归池而非 `cudaFree`。可选：`MemoryManagerCached::PrintStats()` 统计命中率。 |
-| **API** | 新增 `src/core/MemoryManagerCached.{h,cu}`（CUDA-only，`#ifdef BUILD_CUDA_MODULE`）。通过 `GetMemoryManagerDevice` 注册表把 CUDA 的 impl 换成 cached 版（开关：运行时 env `ZT_DISABLE_CUDA_CACHE` 或编译期 `ZT_DISABLE_CUDA_MEMORY_CACHE`）。对用户透明（`Blob`/`Tensor` 无变化）。 |
-| **实现要点** | ① size-bucket：用 `std::map` 找 ≥ 请求 size 的最小块（或 size-class 取整到 2 的幂，减少碎片）。② 线程安全：`std::mutex` 守池（CUDA stream 多线程提交时）。③ 析构（程序退出）时 `cudaFree` 全池——`atexit` 或静态析构。④ **不**做跨设备池（CPU 与 CUDA 分离）。⑤ 与 `CUDAScopedDevice` 配合：池是 per-device（`unordered_map<device_index, Pool>`）。 |
-| **CMake** | `if(BUILD_CUDA_MODULE) _zt_cuda_sources += core/MemoryManagerCached.cu endif()`。无新依赖。 |
-| **风险** | ① 内存碎片（长跑后池膨胀不释放）——加高水位线 + `cudaFree` 超时块。② 与 `cudaMemsetAsync`/stream 同步（池块复用前可能含脏数据，`Blob` 分配不保证清零，与现状一致，文档化）。③ 缓存正确性回归（已有 41/59 测试必须全绿，证明池透明）。④ ASan 下池块复用的 use-after-free 误报（需 ASan 注解或测试时禁池）。 |
-| **验收** | ① 现有 59/59 CUDA 测试全绿（透明性）；② 新增 `CudaMemPool.*`：反复 `empty({1024})` ×1000，测耗时下降 + `cudaFree` 调用次数下降（用统计接口或 `cudaProfiler`）；③ 命中率统计接口返回非零；④ 开关 `ZT_DISABLE_CUDA_CACHE=1` 时退化为直 `cudaMalloc`。 |
+| **依赖** | **无新依赖**（纯优化）。设计参考：**LichtFeld-Studio `CudaMemoryPool`**（四层 dispatch）+ **PyTorch `CUDACachingAllocator`**（stream-tag + 事件边延迟回收 + `Stat` 结构）+ **Open3D `MemoryManagerCached`**（装饰器形态）。CUDA 11.2+ 的 `cudaMallocAsync`/`cudaMemPool*` 驱动级池作中块底层（项目已验证 CUDA 13.3 OK）。 |
+| **范围** | 仅 **CUDA 后端**（CPU 的 malloc/free 已快，无池化）。**四层 dispatch**：`CudaMemoryPool::allocate/deallocate(bytes, stream)` 作唯一公共入口，按尺寸路由——① ≤256KB → `GPUSlabAllocator`（11 个 power-of-2 size class 的 slab + per-stream free-list）；② ≤16GB → `SizeBucketedPool`（128 个对数桶的 stream-tagged LIFO cache）；③ >16GB 或 miss → `cudaMallocAsync`（驱动级 stream-ordered 池）；④ 兜底 `cudaMalloc`。**多流基础设施**：per-thread current stream（`cuda::GetCurrentStream` + `CUDAStreamGuard`）+ `CudaEventPool` + `bridgeStreams`（跨流复用走 GPU 事件边，无 host sync）。`Tensor`/`Blob` 零改动（透明）。 |
+| **API** | 新增（均 CUDA-only，`#ifdef __CUDACC__` 守卫，与 `CUDAUtils.h` 同套约束；`.cpp` TU 永不可见 `cudaStream_t`/`cudaEvent_t`）：<br>• `src/core/CUDAStreamContext.{h,cu}` — `cuda::GetCurrentStream/SetCurrentStream/GetDefaultStream`、`class CUDAStreamGuard`、`cuda::WaitForStream`。<br>• `src/core/CUDAEventPool.{h,cu}` — `class CudaEventPool`（Meyers 单例，`acquire/release/shutdown`，`cudaEventDisableTiming`）、`zt::cuda::bridgeStreams(from, to)`。<br>• `src/core/tensor/internal/SizeBucketedPool.hpp` — 128 桶 cache，per-bucket mutex，stream-tagged free-list。<br>• `src/core/tensor/internal/GPUSlabAllocator.hpp` — 11 size class slab，per-class mutex，lazy commit。<br>• `src/core/tensor/internal/DeferredFreeQueue.hpp` — 周期性事件轮询回收（**辅助**，非主路径）。<br>• `src/core/CudaMemoryPool.{h,cu}` — 顶层 dispatcher，`allocation_map_` + `record_stream/rehome_stream/release_stream` + `Stats`/`PrintStats()`。<br>**改**：`src/core/MemoryManagerCUDA.cu` 把 `CUDA_Malloc/CUDA_Free` 改为 thin shim 调 `CudaMemoryPool`（`Memcpy` 三函数不变）；`src/core/CUDAUtils.h` 的 `cuda::GetStream/GetDefaultStream` 改为转发到 thread-local（`GetStream` 作兼容别名保留，4 个现有调用点零改动）；`Tensor.{h,cpp}` 加 `static PrintMemoryPoolStats/TrimMemoryPool/ShutdownMemoryPool` + `record_stream/set_stream`（`#ifdef BUILD_CUDA_MODULE`）。 |
+| **实现要点** | **多流**：① per-thread `thread_local cudaStream_t tl_current_stream`（默认 0 = legacy default stream，零行为变化）；② 跨流块复用走 `bridgeStreams(home, requesting)` = acquire pooled event → `cudaEventRecord(edge, from)` → `cudaStreamWaitEvent(to, edge)` → release event；失败兜底 `cudaStreamSynchronize(from)` + `ZT_LOG_WARNING`；`from==nullptr`（legacy）仍桥接。**缓存**：③ SizeBucketedPool 非 uniform 对数桶（≤256KB 用 256KB；≤1MB 步 256KB；≤16MB 步 1MB；≤256MB 步 16MB；≤1GB 步 64MB；≤8GB 步 256MB；>8GB 步 1GB）；④ cache budget 按 VRAM/96 clamp `[64MB,256MB]`；per-bucket 条目上限按桶大小分档（≤16MB→4、≤64MB→3、≤256MB→2、以上→1）；⑤ large probationary（新入池超大块 hits==0 && misses<2 立即释放，避免撑爆预算）；⑥ GPUSlabAllocator slab 尺寸 `clamp(block×1024, 256KB, 8MB)` 向下取整到 block 倍数，lazy commit（首次 touch 才分配，double-check 后再锁）；⑦ `CudaMemoryPool::configure()` 用 `call_once`：取默认 driver mempool，`cudaMemPoolSetAttribute(ReleaseThreshold=64MB)`（**不**用 `UINT64_MAX`——试过会膨胀）；⑧ `free_routed`：free 前把每个 extra_stream 桥接回 home_stream，再 stream-ordered free。**生命周期**：⑨ `release_stream(s)` 在 `cudaStreamDestroy` 前必须调（sync + retag 所有引用该流的活块，避免悬垂句柄）；⑩ `suspend_deallocations_for_process_exit` 标志位（进程退出跳过 free，交 OS/CUDA context 清理）。 |
+| **CMake** | `src/CMakeLists.txt` 的 `if(BUILD_CUDA_MODULE)` 块加 `core/CUDAStreamContext.cu`、`core/CUDAEventPool.cu`、`core/CudaMemoryPool.cu`（三个 `.hpp` header-only，不加 sources）。无新依赖。 |
+| **风险** | ① 内存碎片/池膨胀——cache budget + per-bucket 上限 + probationary + 周期 `DeferredFreeQueue::process()`（每 100 次 bucket/async alloc 触发）。② `cudaStreamDestroy` 悬垂句柄——`release_stream` 强制先 sync+retag，测试覆盖。③ 跨流正确性——`bridgeStreams` 的 host-sync 兜底是安全网；测试覆盖 `from==nullptr`（legacy）与真跨流。④ 进程退出 late-shutdown CUDA 报错——`suspend_deallocations_for_process_exit` 跳过 free。⑤ ASan 下池块复用的 use-after-free 误报——文档化：ASan/对照基准时设 `ZT_DISABLE_CUDA_CACHE=1` 退回直路径（不在代码加 ASan 注解，保持简单）。⑥ 回归透明性——现有 CUDA 测试零改动即验收。⑦ NVCC host-flag 解析（已记录坑）——新 `.cu` 走既有 `zt_target_set_warnings`，复用 `-Xcompiler=-...` dashed 形式，不加新 host flag。 |
+| **验收** | ① 现有 59/59 CUDA 测试全绿（透明性回归，零源码改动）；② 新增 `CudaStream.*`/`CudaEventPool.*`/`CudaMemPool.*` 全绿；③ `CudaMemPool.HitRate`：`empty({1024})`×1000 后 `Stats.cache_hits>0` 且底层 `cudaMalloc` 次数远低于分配次数（用 Stats 断言，不依赖 nvprof）；④ `CudaMemPool.SlabVsBucketRouting`：100B→slab、1MB→bucketed、20GB→direct/async（per-tier 计数对得上）；⑤ `CudaMemPool.MultiStreamReuse`：两流交替分配/释放同尺寸块，`cross_stream_reuses` 递增；⑥ `CudaMemPool.ReleaseStreamLifecycle`：`release_stream` 后 `cudaStreamDestroy` 不触发 CUDA 错误；⑦ `CudaMemPool.EnvDisable`：`ZT_DISABLE_CUDA_CACHE=1` 退化为直 `cudaMalloc`/`cudaFree`；⑧ `PrintStats()` 调用不抛、输出含命中率字段。**非目标**（列未来增强）：slab 跨流偷窃、`AllocationProfiler`（backtrace+demangle）、CUDA graph capture 兼容、pinned host 缓存、`expandable_segments`（PyTorch 的 `cuMemMap` 虚拟地址预留）。 |
 
 #### §8.5.F — Python 绑定（pybind11，可选）
 
@@ -847,6 +859,11 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | `BUILD_CUDA_MODULE` 默认 OFF | 无 GPU 环境/CI 也能编译验证 |
 | `--Werror=cross-execution-space-call` | 强制 host/device 标注正确，CUDA 代码质量关键约束 |
 | 首期不含 matmul | 避免引入 cuBLAS/Eigen，保持零第三方依赖；matmul 模式（BLAS）与逐元素不同，留二期单独处理 |
+| §8.5.E：四层 dispatch（slab/bucketed/async/direct）而非 Open3D 单层装饰器 | 小块（≤256KB）slab 避免碎片、中块 bucketed 命中率高、大块直接走驱动池避免缓存病态尺寸——LichtFeld-Studio 已验证四层在多模态训练负载下收益最大化 |
+| §8.5.E：驱动池 `cudaMallocAsync` 作中块底层 | CUDA 11.2+ 内建 stream-ordered 池，省去手写 split/merge（PyTorch `CUDACachingAllocator` 的重活）；`ReleaseThreshold=64MB` 平衡常驻与回收（`UINT64_MAX` 试过会膨胀） |
+| §8.5.E：stream-tag + `bridgeStreams`（非 DeferredFreeQueue 轮询） | 主路径无 host sync、无轮询；事件边纯 GPU 侧；`DeferredFreeQueue` 仅周期回收驱动内存（每 100 次 alloc） |
+| §8.5.E：per-thread current stream | 4 个现有 `cuda::GetStream()` 调用点零改动即升级；多流基础设施解锁未来 CUDA graph / kernel overlap |
+| §8.5.E：env 开关 `ZT_DISABLE_CUDA_CACHE` | ASan / 诊断 / 对照基准时退回直 `cudaMalloc`/`cudaFree`，透明性可证 |
 
 ---
 
