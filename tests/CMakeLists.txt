@@ -56,7 +56,9 @@ zt_target_set_warnings(zt_sanity_test)
 # visible.  Added as CUDA sources so CMake routes them through the CUDA
 # compiler.
 if(BUILD_CUDA_MODULE)
-    target_sources(zt_sanity_test PRIVATE test_cuda_stream.cu)
+    target_sources(zt_sanity_test PRIVATE
+        test_cuda_stream.cu
+        test_cuda_memory_pool.cu)
 endif()
 
 include(GoogleTest)
