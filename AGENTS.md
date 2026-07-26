@@ -30,7 +30,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 2. Tensor semantics | ✅ done | `Tensor`/`Blob`/`MemoryManager` (CPU), factories, shape-only views, `copy_`/`to`, ref-qualifier assignment |
 | 3. CPU operators | next | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | — | `MemoryManagerCUDA`, `ParallelForCUDA`, per-op `OpCUDA.cu` |
-| 5. Polish | — | indexing, matmul (cuBLAS/Eigen), Half/BFloat16, DLPack, GoogleTest, sanitizers |
+| 5. Polish | — | indexing, matmul (cuBLAS/Eigen), Half/BFloat16, DLPack, sanitizers (GoogleTest landed early — see `tests/`) |
 
 Check the phase-2 acceptance criteria in DESIGN.md §8/§11 before treating
 anything as done.
@@ -81,7 +81,7 @@ src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from
 src/utility/          Log.cpp (spdlog facade)
 src/kernel/           (phase 3: op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu,Impl.h]})
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC
-tests/sanity_test.cpp   minimal assert-based tests (no GoogleTest yet)
+tests/sanity_test.cpp   GoogleTest cases (gtest linked via find_package, system install)
 examples/basic.cpp      phase demo
 docs/DESIGN.md          the spec — read it
 ```
@@ -178,10 +178,13 @@ as `#include "core/MemoryManager.h"`. Public headers live under
 
 ## Testing
 
-`tests/sanity_test.cpp` is a single-binary assert-style test (no framework
-yet). Add cases there for new behavior; phase 5 will migrate to GoogleTest.
-Run via `ctest --test-dir build`. Every phase's acceptance test from
-DESIGN.md §8/§11 should be reflected here.
+`tests/sanity_test.cpp` is a GoogleTest binary (gtest is pulled in via
+`find_package(GTest CONFIG REQUIRED)` against the system install — there is
+**no** FetchContent/vendored copy). A custom `main` calls `zt::Logger::Init()`
+before `RUN_ALL_TESTS()`. Add `TEST(Suite, Case)` blocks there for new
+behavior; `gtest_discover_tests` registers each as its own ctest entry. Run
+via `ctest --test-dir build`. Every phase's acceptance test from DESIGN.md
+§8/§11 should be reflected here.
 
 ## When extending the library
 
