@@ -55,7 +55,12 @@ public:
 private:
     ScalarType type_ = ScalarType::Long;
     union {
-        std::int64_t as_int_;
+        // `as_int_` is the active member when type_ == Long (the default), so
+        // it carries the default-member-initializer. A defaulted default ctor
+        // of a class with an anonymous union member can be `constexpr` in
+        // C++17 only if exactly one union member has a default initializer;
+        // clang enforces this (C++23 relaxes the rule).
+        std::int64_t as_int_ = 0;
         double as_double_;
     };
 };

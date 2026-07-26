@@ -37,13 +37,21 @@ anything as done.
 
 ## Build
 
+> ⚠️ **Default compiler is clang.** Pass `-DCMAKE_C_COMPILER=clang
+> -DCMAKE_CXX_COMPILER=clang++` (and `-DCMAKE_CUDA_HOST_COMPILER=clang++`
+> when enabling CUDA) on every configure. GCC still builds, but the project
+> is validated against clang first; treat a clang-only failure as a real bug
+> even if GCC accepts the code.
+
 > ⚠️ **Sandbox caveat:** in this environment the shell `PATH` is shadowed by
 > an AppImage wrapper at `/home/thetu/AppImages/`, which makes bare `cmake`
 > resolve to a broken shim and emit `Could not find CMAKE_ROOT`. The system
 > `/usr/bin/cmake` works, but only when invoked with a clean environment.
 > **Always build with:**
 > ```bash
-> env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake -B build -DCMAKE_BUILD_TYPE=Debug
+> env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake -B build \
+>     -DCMAKE_BUILD_TYPE=Debug \
+>     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 > env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build -j
 > ./build/tests/zt_sanity_test
 > ./build/examples/basic
@@ -55,11 +63,14 @@ anything as done.
 CUDA is opt-in and off by default:
 ```bash
 env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake -B build \
-    -DBUILD_CUDA_MODULE=ON -DCMAKE_CUDA_ARCHITECTURES=native
+    -DBUILD_CUDA_MODULE=ON -DCMAKE_CUDA_ARCHITECTURES=native \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_CUDA_HOST_COMPILER=clang++
 ```
 
-Toolchain on this machine (verified): CMake 4.3, GCC 16.1, CUDA 13.2,
-clang-format / clang-tidy, git-cliff 2.13.1, spdlog 1.15.3 (system-installed).
+Toolchain on this machine (verified): CMake 4.3, clang 22.1.8 (default),
+GCC 16.1, CUDA 13.2, clang-format / clang-tidy, git-cliff 2.13.1,
+spdlog 1.15.3 (system-installed).
 
 ## Code layout
 
@@ -134,6 +145,14 @@ as `#include "core/MemoryManager.h"`. Public headers live under
 - **`Scalar` overloads**: do not provide both `Scalar(int)` and
   `Scalar(std::int32_t)` — they collide on targets where `int` is 32-bit. Use
   `Scalar(int)` alone; it covers 32-bit portably.
+- **`constexpr` default ctor + anonymous union**: clang (correctly) rejects
+  `constexpr Scalar() = default;` when the class has an anonymous union and no
+  union member has a default member-initializer — the active member is then
+  indeterminate, which is not constexpr-satisfying until C++23 (GCC is lax and
+  accepts it). Give the default-active union member an initializer, e.g.
+  `std::int64_t as_int_ = 0;`, so the defaulted ctor is constexpr in C++17.
+  General rule: **validate with clang**; code that compiles under GCC alone may
+  hide a real defect.
 - **`ArrayRef(initializer_list)`**: GCC's `-Winit-list-lifetime` warns on it.
   The warning is a false positive for the function-argument use case (the
   backing temporary lives to the end of the full expression). It is silenced
@@ -178,8 +197,10 @@ Validate device consistency + shape broadcastability with `ZT_CHECK_*` at the
 uses the grid-stride `ElementWiseKernel_` with `ZT_HOST_DEVICE` lambdas.
 
 Before finishing work on a phase:
-1. `cmake --build build` with `-Werror` clean (CPU only) **and** with
-   `-DBUILD_CUDA_MODULE=ON` (when the phase touches CUDA).
+1. Build with **clang first** (`-DCMAKE_CXX_COMPILER=clang++`), `-Werror` clean
+   (CPU only) **and** with `-DBUILD_CUDA_MODULE=ON` (when the phase touches
+   CUDA); then spot-check GCC. A clang-only failure must be fixed, not worked
+   around.
 2. `clang-format -i` on all changed sources; `clang-format --dry-run -Werror`
    must pass.
 3. Extend `tests/sanity_test.cpp` to cover the new behavior; `ctest` green.
