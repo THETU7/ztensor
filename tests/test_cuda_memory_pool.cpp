@@ -37,12 +37,12 @@
 #include "ztensor/zt/Tensor.h"
 #include "ztensor/zt/TensorFactories.h"
 
-#include "core/CUDAEventPool.h"
-#include "core/CudaMemoryPool.h"
-#include "core/CUDAUtils.h"  // cuda::Synchronize
+#include "core/cuda/CUDAEventPool.h"
+#include "core/cuda/CudaMemoryPool.h"
+#include "core/cuda/CUDAUtils.h"  // cuda::Synchronize
 #include "core/MemoryManager.h"
-#include "core/tensor/internal/GPUSlabAllocator.hpp"
-#include "core/tensor/internal/SizeBucketedPool.hpp"
+#include "core/tensor/cuda/internal/GPUSlabAllocator.hpp"
+#include "core/tensor/cuda/internal/SizeBucketedPool.hpp"
 
 #include <gtest/gtest.h>
 

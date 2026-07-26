@@ -12,9 +12,9 @@
 
 #include <cuda_runtime.h>
 
-#include "core/CUDAEventPool.h"
-#include "core/CUDAStreamContext.h"
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAEventPool.h"
+#include "core/cuda/CUDAStreamContext.h"
+#include "core/cuda/CUDAUtils.h"
 
 #include <gtest/gtest.h>
 
