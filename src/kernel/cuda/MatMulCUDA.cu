@@ -30,7 +30,7 @@
 #include "ztensor/zt/ScalarType.h"
 #include "ztensor/zt/utility/Log.h"
 
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAUtils.h"
 #include "kernel/MatMul.h"
 
 namespace zt {

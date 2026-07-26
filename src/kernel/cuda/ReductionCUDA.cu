@@ -20,7 +20,7 @@
 
 #include "ztensor/zt/utility/Log.h"
 
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAUtils.h"
 #include "core/Dispatch.h"
 #include "core/Indexer.h"
 #include "core/ParallelFor.h"

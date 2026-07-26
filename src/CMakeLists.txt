@@ -38,23 +38,23 @@ set(_zt_sources
     core/ParallelFor.cpp
     core/AdvancedIndexing.cpp
     kernel/Fill.cpp
-    kernel/FillCPU.cpp
+    kernel/cpu/FillCPU.cpp
     kernel/BinaryEW.cpp
-    kernel/BinaryEWCPU.cpp
+    kernel/cpu/BinaryEWCPU.cpp
     kernel/UnaryEW.cpp
-    kernel/UnaryEWCPU.cpp
+    kernel/cpu/UnaryEWCPU.cpp
     kernel/Copy.cpp
-    kernel/CopyCPU.cpp
+    kernel/cpu/CopyCPU.cpp
     kernel/Reduction.cpp
-    kernel/ReductionCPU.cpp
+    kernel/cpu/ReductionCPU.cpp
     kernel/Index.cpp
-    kernel/IndexCPU.cpp
+    kernel/cpu/IndexCPU.cpp
     kernel/NonZero.cpp
-    kernel/NonZeroCPU.cpp
+    kernel/cpu/NonZeroCPU.cpp
     kernel/MatMul.cpp
-    kernel/MatMulCPU.cpp
+    kernel/cpu/MatMulCPU.cpp
     kernel/Rand.cpp
-    kernel/RandCPU.cpp
+    kernel/cpu/RandCPU.cpp
     factory/TensorFactories.cpp
     utility/Log.cpp
 )
@@ -66,21 +66,21 @@ add_library(zt::ztensor ALIAS ztensor)
 # builds them as CUDA objects; the host code in .cpp/.h is unaffected.
 if(BUILD_CUDA_MODULE)
     set(_zt_cuda_sources
-        core/CUDAUtils.cu
-        core/CUDAStreamContext.cu
-        core/CUDAEventPool.cu
-        core/CudaMemoryPool.cu
-        core/MemoryManagerCUDA.cu
-        core/TensorCUDA.cu
-        kernel/FillCUDA.cu
-        kernel/BinaryEWCUDA.cu
-        kernel/UnaryEWCUDA.cu
-        kernel/CopyCUDA.cu
-        kernel/ReductionCUDA.cu
-        kernel/IndexCUDA.cu
-        kernel/NonZeroCUDA.cu
-        kernel/MatMulCUDA.cu
-        kernel/RandCUDA.cu
+        core/cuda/CUDAUtils.cu
+        core/cuda/CUDAStreamContext.cu
+        core/cuda/CUDAEventPool.cu
+        core/cuda/CudaMemoryPool.cu
+        core/cuda/MemoryManagerCUDA.cu
+        core/cuda/TensorCUDA.cu
+        kernel/cuda/FillCUDA.cu
+        kernel/cuda/BinaryEWCUDA.cu
+        kernel/cuda/UnaryEWCUDA.cu
+        kernel/cuda/CopyCUDA.cu
+        kernel/cuda/ReductionCUDA.cu
+        kernel/cuda/IndexCUDA.cu
+        kernel/cuda/NonZeroCUDA.cu
+        kernel/cuda/MatMulCUDA.cu
+        kernel/cuda/RandCUDA.cu
     )
     target_sources(ztensor PRIVATE ${_zt_cuda_sources})
 endif()

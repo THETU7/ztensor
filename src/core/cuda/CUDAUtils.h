@@ -42,7 +42,7 @@
 
 #include <cstddef>
 
-#include "core/CUDAStreamContext.h"
+#include "core/cuda/CUDAStreamContext.h"
 
 // Translate a returned cudaError_t into a std::runtime_error with source
 // provenance. Use for APIs that return cudaError_t.

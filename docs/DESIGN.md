@@ -243,7 +243,7 @@ MemoryManager（静态门面）
 >
 > ```
 > MemoryManager::Malloc/Free(device=cuda)
->   └─ CUDA_Malloc / CUDA_Free         (src/core/MemoryManagerCUDA.cu, thin shim)
+>   └─ CUDA_Malloc / CUDA_Free         (src/core/cuda/MemoryManagerCUDA.cu, thin shim)
 >        └─ CudaMemoryPool::allocate/deallocate(bytes, stream)   [§8.5.E]
 >              ├─ ≤256KB  → GPUSlabAllocator       (11 个 power-of-2 size class, slab+per-stream free-list)
 >              ├─ ≤16GB   → SizeBucketedPool       (128 个对数桶, stream-tagged LIFO cache)
@@ -333,8 +333,10 @@ void BinaryEW(const Tensor& lhs, const Tensor& rhs, Tensor& dst, BinaryEWOpCode 
 kernel/
 ├── BinaryEW.h          # 统一入口声明：BinaryEW / BinaryEWCPU / BinaryEWCUDA
 ├── BinaryEW.cpp        # 设备分发（if-else）
-├── BinaryEWCPU.cpp     # OpenMP 实现
-├── BinaryEWCUDA.cu     # CUDA 实现（仅 BUILD_CUDA_MODULE 编译）
+├── cpu/
+│   └── BinaryEWCPU.cpp # OpenMP 实现
+├── cuda/
+│   └── BinaryEWCUDA.cu # CUDA 实现（仅 BUILD_CUDA_MODULE 编译）
 └── BinaryEWImpl.h      # 共享：element-wise functor + ParallelFor 调用
                         # #if defined(__CUDACC__) 选签名（仿 Open3D）
 ```
@@ -509,21 +511,55 @@ ztensor/
 │   │   ├── MemoryManager.h            # 内部头
 │   │   ├── MemoryManager.cpp
 │   │   ├── MemoryManagerCPU.cpp
-│   │   ├── MemoryManagerCUDA.cpp      # [BUILD_CUDA_MODULE]
 │   │   ├── ParallelFor.h              # 内部头（ZT_HOST_DEVICE lambda）
 │   │   ├── ParallelFor.cpp
 │   │   ├── ParallelForCUDA.cu         # [BUILD_CUDA_MODULE]
 │   │   ├── Dispatch.h                 # DISPATCH_SCALARTYPE_TO_TEMPLATE
 │   │   ├── Indexer.h                  # TensorRef / OffsetCalculator / Indexer
-│   │   ├── CUDAUtils.h                # ZT_HOST_DEVICE / CUDAScopedDevice / ZT_CUDA_CHECK
-│   │   ├── CUDAUtils.cu               # [BUILD_CUDA_MODULE]
-│   │   └── Scalar.cpp
+│   │   ├── AdvancedIndexing.{h,cpp}   # 高级索引预处理
+│   │   ├── Scalar.cpp
+│   │   ├── cuda/                      # CUDA 后端（仅 BUILD_CUDA_MODULE 编译）
+│   │   │   ├── CUDAUtils.{h,cu}       # ZT_HOST_DEVICE / CUDAScopedDevice / ZT_CUDA_CHECK
+│   │   │   ├── CUDAStreamContext.{h,cu}  # per-thread current stream + CUDAStreamGuard
+│   │   │   ├── CUDAEventPool.{h,cu}   # pooled cudaEvent + bridgeStreams
+│   │   │   ├── CudaMemoryPool.{h,cu}  # 四层缓存分配器
+│   │   │   ├── MemoryManagerCUDA.cu   # thin shim → CudaMemoryPool
+│   │   │   └── TensorCUDA.cu          # CUDA Tensor 方法
+│   │   └── tensor/
+│   │       └── cuda/internal/         # CUDA 缓存内部实现（header-only）
+│   │           ├── GPUSlabAllocator.hpp
+│   │           ├── SizeBucketedPool.hpp
+│   │           └── DeferredFreeQueue.hpp
 │   ├── kernel/                        # 算子四件套
-│   │   ├── BinaryEW.{h,cpp,CPU.cpp,CUDA.cu,Impl.h}
-│   │   ├── UnaryEW.{...}              # neg 等
-│   │   ├── Fill.{...}                 # fill_ / zero_
-│   │   ├── Copy.{...}                 # copy_ / contiguous
-│   │   └── Reduction.{...}            # sum/mean/max/min
+│   │   ├── BinaryEW.{h,cpp}
+│   │   ├── UnaryEW.{h,cpp}
+│   │   ├── Fill.{h,cpp}
+│   │   ├── Copy.{h,cpp}
+│   │   ├── Reduction.{h,cpp}
+│   │   ├── Index.{h,cpp}
+│   │   ├── NonZero.{h,cpp}
+│   │   ├── MatMul.{h,cpp}             # BLAS 例外（Eigen CPU + cuBLAS CUDA）
+│   │   ├── Rand.{h,cpp}
+│   │   ├── cpu/                       # CPU 实现（OpenMP）
+│   │   │   ├── BinaryEWCPU.cpp
+│   │   │   ├── UnaryEWCPU.cpp
+│   │   │   ├── FillCPU.cpp
+│   │   │   ├── CopyCPU.cpp
+│   │   │   ├── ReductionCPU.cpp
+│   │   │   ├── IndexCPU.cpp
+│   │   │   ├── NonZeroCPU.cpp
+│   │   │   ├── MatMulCPU.cpp
+│   │   │   └── RandCPU.cpp
+│   │   └── cuda/                      # CUDA 实现（仅 BUILD_CUDA_MODULE 编译）
+│   │       ├── BinaryEWCUDA.cu
+│   │       ├── UnaryEWCUDA.cu
+│   │       ├── FillCUDA.cu
+│   │       ├── CopyCUDA.cu
+│   │       ├── ReductionCUDA.cu
+│   │       ├── IndexCUDA.cu
+│   │       ├── NonZeroCUDA.cu
+│   │       ├── MatMulCUDA.cu
+│   │       └── RandCUDA.cu
 │   ├── factory/
 │   │   └── TensorFactories.cpp        # empty/zeros/ones/full/arange/eye/like/from_blob
 │   └── utility/
@@ -772,7 +808,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | **依赖** | **混合后端**：CPU 走 **Eigen**（系统已装 `/usr/include/eigen3`，无新运行时依赖，CMake `find_package(Eigen3)` header-only）；CUDA 走 **cuBLAS**（系统已装 `/usr/local/cuda/include/cublas_v2.h`，`find_package(CUDAToolkit)` 带 `CUDA::cublas` 目标）。**不**自写 BLAS。 |
 | **范围** | `mm`（2D·2D→2D）、`matmul`（支持 batch + 广播，内部调 mm）、`addmm`（`beta·C + alpha·A·B`）、`bmm`（batch mm）。仅 Float/Double/Half（Half 经 cuBLAS compute-type 半精度或转 Float 计算）；不支持 int matmul（cuBLAS `cublasLtMatmul` int 路径复杂，留后续）。 |
 | **API** | `Tensor mm(const Tensor& self, const Tensor& other)`；`Tensor matmul(const Tensor& other)` 成员；`Tensor addmm(const Tensor& C, const Tensor& A, const Tensor& B, Scalar beta=1, Scalar alpha=1)`。shape 校验：`A:{m,k}` × `B:{k,n}` → `{m,n}`；batched `matmul` 广播 batch 维。 |
-| **实现要点** | ① 新增 `kernel/MatMul.{h,cpp,CPU.cpp,CUDA.cu}` 四件套，但**不**走 element-wise `ParallelFor`（BLAS 路径独立）。② CPU：`MatMulCPU` 用 `Eigen::Map<Eigen::Matrix<T,Dynamic,Dynamic,RowMajor>>` 包裹连续内存调 `.noalias() = A*B`；非连续输入先 `contiguous()`。③ CUDA：`MatMulCUDA` 建 `cublasHandle_t`（单例 + `CUDAScopedDevice`），按 `CUBLAS_OP_N`/列主序转换（ztensor 行主序 ↔ cuBLAS 列主序：`C = A@B` ⟺ `C^T = B^T@A^T`，故调 `cublasGemmEx` 时传 `(B, A)` 反序 + no-op）。④ `addmm`：先 `C *= beta`，再 `cublasGemmEx(alpha, A, B, beta, C)`。⑤ Half：cuBLAS `CUBLAS_COMPUTE_16F` 或 `CUBLAS_COMPUTE_32F_FAST_16F`（输入半精度、内部 Float 累加）。 |
+| **实现要点** | ① 新增 `kernel/MatMul.{h,cpp}` + `kernel/cpu/MatMulCPU.cpp` + `kernel/cuda/MatMulCUDA.cu` 四件套，但**不**走 element-wise `ParallelFor`（BLAS 路径独立）。② CPU：`MatMulCPU` 用 `Eigen::Map<Eigen::Matrix<T,Dynamic,Dynamic,RowMajor>>` 包裹连续内存调 `.noalias() = A*B`；非连续输入先 `contiguous()`。③ CUDA：`MatMulCUDA` 建 `cublasHandle_t`（单例 + `CUDAScopedDevice`），按 `CUBLAS_OP_N`/列主序转换（ztensor 行主序 ↔ cuBLAS 列主序：`C = A@B` ⟺ `C^T = B^T@A^T`，故调 `cublasGemmEx` 时传 `(B, A)` 反序 + no-op）。④ `addmm`：先 `C *= beta`，再 `cublasGemmEx(alpha, A, B, beta, C)`。⑤ Half：cuBLAS `CUBLAS_COMPUTE_16F` 或 `CUBLAS_COMPUTE_32F_FAST_16F`（输入半精度、内部 Float 累加）。 |
 | **CMake** | `find_package(Eigen3 CONFIG REQUIRED)`（CPU 目标 `PRIVATE` 链 `Eigen3::Eigen`）；`if(BUILD_CUDA_MODULE) enable_language + find_package(CUDAToolkit) + target_link_libraries(ztensor PRIVATE CUDA::cublas) endif()`。Eigen header-only 不影响 CPU-only 构建；cuBLAS 仅 CUDA 构建链接。 |
 | **风险** | ① cuBLAS 列主序 ↔ 行主序转换易错（需用 `(m,n)`→`(n,m)` 反序 + transpose 标志，写测试交叉验证 NumPy）。② `cublasHandle_t` 生命周期（per-device 单例 + stream 绑定，与 `cuda::GetStream()` 对齐）。③ Eigen 3.x 与 ztensor `-Werror` 的某些 `-Wconversion` 警告需 `target_include_directories SYSTEM`。④ Half GEMM 数值精度（半精度累加误差大，默认走 Float 累加）。 |
 | **验收** | `tests/sanity_test.cpp` 新增 `MatMul.*`（CPU）/ `CudaMatMul.*`（CUDA）：`a=arange(6).reshape(2,3)`、`b=arange(12).reshape(3,4)`，`a@b` 与 NumPy 逐元素一致；batched `matmul` {b,2,3}@{b,3,4}；`addmm`；数值 cross-check。CPU/CUDA/GCC 全绿。 |
@@ -800,7 +836,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | **API** | `Tensor rand(IntArrayRef size, TensorOptions={}, std::optional<Generator> gen={})`；`Tensor randn(...)`；`Tensor randint(int64_t low, int64_t high, IntArrayRef size, ...)`；`Tensor& uniform_(double from, double to)`；`Tensor& normal_(double mean, double std)`；`Tensor& random_(int64_t from, int64_t to)`；`void manual_seed(uint64_t seed)`。`Generator` 类（持有 Philox 状态，可显式传以可复现）。 |
 | **实现要点** | ① 新增 `include/ztensor/zt/Generator.h`（`PhiloxEngine`：key+counter，`operator()` 产 4×uint32）+ `src/core/Generator.cpp`。② CPU：`ParallelFor` 每个 workload 取 Philox 子序列（按 `workload_idx` 偏移 counter，避免锁）→ 均匀/正态变换。③ CUDA：Philox 是 `__device__` 友好（纯位运算），grid-stride kernel 内每线程算自己的 counter 偏移（`thread_idx + blockIdx*blockDim`），与 CPU 同种子同序列**逐元素一致**。④ 正态用 Box-Muller（两个均匀→两个正态）。⑤ 全局 generator 单例 + `manual_seed` 设种子。 |
 | **实现要点（设计抉择）** | 不用 `std::mt19937`（非 counter-based，CUDA 不能并行、不可跨设备复现）。 |
-| **CMake** | 无新增依赖。`_zt_sources` 加 `core/Generator.cpp`；CUDA 路径的 Philox kernel 在 `kernel/RandCUDA.cu`（或并入 element-wise 填充）。 |
+| **CMake** | 无新增依赖。`_zt_sources` 加 `core/Generator.cpp`；CUDA 路径的 Philox kernel 在 `kernel/cuda/RandCUDA.cu`（或并入 element-wise 填充）。 |
 | **风险** | ① CPU/CUDA 序列一致性（Philox 是确定的，但必须保证两边 counter/key 推进规则完全一致——这是本子项的核心难点，逐元素断言）。② 并行下的子序列划分（每个 workload 独立 counter 偏移 vs. 顺序推进——前者更易并行，后者更接近串行语义；选前者并文档化）。③ Box-Muller 的尾部精度。④ 大张量（>2^64 元素）counter 溢出——文档化上限。 |
 | **验收** | `tests/Rand.*`（CPU）/ `CudaRand.*`（CUDA）：① `manual_seed(42); rand({1000})` 的均值/方差在 [0,1) 区间内（卡方或 K-S 检验的简化版——检查直方图分桶近似均匀）；② **可复现**：同种子两次 `rand` 完全相等；③ `randn` 均值≈0、std≈1；④ **CPU/CUDA 一致**：`manual_seed(42)` 下 `rand({100}).cpu()` == CPU `rand({100})`（核心跨设备断言）。 |
 
@@ -822,9 +858,9 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 |---|---|
 | **依赖** | **无新依赖**（纯优化）。设计参考：**LichtFeld-Studio `CudaMemoryPool`**（四层 dispatch）+ **PyTorch `CUDACachingAllocator`**（stream-tag + 事件边延迟回收 + `Stat` 结构）+ **Open3D `MemoryManagerCached`**（装饰器形态）。CUDA 11.2+ 的 `cudaMallocAsync`/`cudaMemPool*` 驱动级池作中块底层（项目已验证 CUDA 13.3 OK）。 |
 | **范围** | 仅 **CUDA 后端**（CPU 的 malloc/free 已快，无池化）。**四层 dispatch**：`CudaMemoryPool::allocate/deallocate(bytes, stream)` 作唯一公共入口，按尺寸路由——① ≤256KB → `GPUSlabAllocator`（11 个 power-of-2 size class 的 slab + per-stream free-list）；② ≤16GB → `SizeBucketedPool`（128 个对数桶的 stream-tagged LIFO cache）；③ >16GB 或 miss → `cudaMallocAsync`（驱动级 stream-ordered 池）；④ 兜底 `cudaMalloc`。**多流基础设施**：per-thread current stream（`cuda::GetCurrentStream` + `CUDAStreamGuard`）+ `CudaEventPool` + `bridgeStreams`（跨流复用走 GPU 事件边，无 host sync）。`Tensor`/`Blob` 零改动（透明）。 |
-| **API** | 新增（均 CUDA-only，`#ifdef __CUDACC__` 守卫，与 `CUDAUtils.h` 同套约束；`.cpp` TU 永不可见 `cudaStream_t`/`cudaEvent_t`）：<br>• `src/core/CUDAStreamContext.{h,cu}` — `cuda::GetCurrentStream/SetCurrentStream/GetDefaultStream`、`class CUDAStreamGuard`、`cuda::WaitForStream`。<br>• `src/core/CUDAEventPool.{h,cu}` — `class CudaEventPool`（Meyers 单例，`acquire/release/shutdown`，`cudaEventDisableTiming`）、`zt::cuda::bridgeStreams(from, to)`。<br>• `src/core/tensor/internal/SizeBucketedPool.hpp` — 128 桶 cache，per-bucket mutex，stream-tagged free-list。<br>• `src/core/tensor/internal/GPUSlabAllocator.hpp` — 11 size class slab，per-class mutex，lazy commit。<br>• `src/core/tensor/internal/DeferredFreeQueue.hpp` — 周期性事件轮询回收（**辅助**，非主路径）。<br>• `src/core/CudaMemoryPool.{h,cu}` — 顶层 dispatcher，`allocation_map_` + `record_stream/rehome_stream/release_stream` + `Stats`/`PrintStats()`。<br>**改**：`src/core/MemoryManagerCUDA.cu` 把 `CUDA_Malloc/CUDA_Free` 改为 thin shim 调 `CudaMemoryPool`（`Memcpy` 三函数不变）；`src/core/CUDAUtils.h` 的 `cuda::GetStream/GetDefaultStream` 改为转发到 thread-local（`GetStream` 作兼容别名保留，4 个现有调用点零改动）；`Tensor.{h,cpp}` 加 `static PrintMemoryPoolStats/TrimMemoryPool/ShutdownMemoryPool` + `record_stream/set_stream`（`#ifdef BUILD_CUDA_MODULE`）。 |
+| **API** | 新增（均 CUDA-only，`#ifdef __CUDACC__` 守卫，与 `CUDAUtils.h` 同套约束；`.cpp` TU 永不可见 `cudaStream_t`/`cudaEvent_t`）：<br>• `src/core/cuda/CUDAStreamContext.{h,cu}` — `cuda::GetCurrentStream/SetCurrentStream/GetDefaultStream`、`class CUDAStreamGuard`、`cuda::WaitForStream`。<br>• `src/core/cuda/CUDAEventPool.{h,cu}` — `class CudaEventPool`（Meyers 单例，`acquire/release/shutdown`，`cudaEventDisableTiming`）、`zt::cuda::bridgeStreams(from, to)`。<br>• `src/core/tensor/cuda/internal/SizeBucketedPool.hpp` — 128 桶 cache，per-bucket mutex，stream-tagged free-list。<br>• `src/core/tensor/cuda/internal/GPUSlabAllocator.hpp` — 11 size class slab，per-class mutex，lazy commit。<br>• `src/core/tensor/cuda/internal/DeferredFreeQueue.hpp` — 周期性事件轮询回收（**辅助**，非主路径）。<br>• `src/core/cuda/CudaMemoryPool.{h,cu}` — 顶层 dispatcher，`allocation_map_` + `record_stream/rehome_stream/release_stream` + `Stats`/`PrintStats()`。<br>**改**：`src/core/cuda/MemoryManagerCUDA.cu` 把 `CUDA_Malloc/CUDA_Free` 改为 thin shim 调 `CudaMemoryPool`（`Memcpy` 三函数不变）；`src/core/cuda/CUDAUtils.h` 的 `cuda::GetStream/GetDefaultStream` 改为转发到 thread-local（`GetStream` 作兼容别名保留，4 个现有调用点零改动）；`Tensor.{h,cpp}` 加 `static PrintMemoryPoolStats/TrimMemoryPool/ShutdownMemoryPool` + `record_stream/set_stream`（`#ifdef BUILD_CUDA_MODULE`）。 |
 | **实现要点** | **多流**：① per-thread `thread_local cudaStream_t tl_current_stream`（默认 0 = legacy default stream，零行为变化）；② 跨流块复用走 `bridgeStreams(home, requesting)` = acquire pooled event → `cudaEventRecord(edge, from)` → `cudaStreamWaitEvent(to, edge)` → release event；失败兜底 `cudaStreamSynchronize(from)` + `ZT_LOG_WARNING`；`from==nullptr`（legacy）仍桥接。**缓存**：③ SizeBucketedPool 非 uniform 对数桶（≤256KB 用 256KB；≤1MB 步 256KB；≤16MB 步 1MB；≤256MB 步 16MB；≤1GB 步 64MB；≤8GB 步 256MB；>8GB 步 1GB）；④ cache budget 按 VRAM/96 clamp `[64MB,256MB]`；per-bucket 条目上限按桶大小分档（≤16MB→4、≤64MB→3、≤256MB→2、以上→1）；⑤ large probationary（新入池超大块 hits==0 && misses<2 立即释放，避免撑爆预算）；⑥ GPUSlabAllocator slab 尺寸 `clamp(block×1024, 256KB, 8MB)` 向下取整到 block 倍数，lazy commit（首次 touch 才分配，double-check 后再锁）；⑦ `CudaMemoryPool::configure()` 用 `call_once`：取默认 driver mempool，`cudaMemPoolSetAttribute(ReleaseThreshold=64MB)`（**不**用 `UINT64_MAX`——试过会膨胀）；⑧ `free_routed`：free 前把每个 extra_stream 桥接回 home_stream，再 stream-ordered free。**生命周期**：⑨ `release_stream(s)` 在 `cudaStreamDestroy` 前必须调（sync + retag 所有引用该流的活块，避免悬垂句柄）；⑩ `suspend_deallocations_for_process_exit` 标志位（进程退出跳过 free，交 OS/CUDA context 清理）。 |
-| **CMake** | `src/CMakeLists.txt` 的 `if(BUILD_CUDA_MODULE)` 块加 `core/CUDAStreamContext.cu`、`core/CUDAEventPool.cu`、`core/CudaMemoryPool.cu`（三个 `.hpp` header-only，不加 sources）。无新依赖。 |
+| **CMake** | `src/CMakeLists.txt` 的 `if(BUILD_CUDA_MODULE)` 块加 `core/cuda/CUDAStreamContext.cu`、`core/cuda/CUDAEventPool.cu`、`core/cuda/CudaMemoryPool.cu`（三个 `.hpp` header-only，不加 sources）。无新依赖。 |
 | **风险** | ① 内存碎片/池膨胀——cache budget + per-bucket 上限 + probationary + 周期 `DeferredFreeQueue::process()`（每 100 次 bucket/async alloc 触发）。② `cudaStreamDestroy` 悬垂句柄——`release_stream` 强制先 sync+retag，测试覆盖。③ 跨流正确性——`bridgeStreams` 的 host-sync 兜底是安全网；测试覆盖 `from==nullptr`（legacy）与真跨流。④ 进程退出 late-shutdown CUDA 报错——`suspend_deallocations_for_process_exit` 跳过 free。⑤ ASan 下池块复用的 use-after-free 误报——文档化：ASan/对照基准时设 `ZT_DISABLE_CUDA_CACHE=1` 退回直路径（不在代码加 ASan 注解，保持简单）。⑥ 回归透明性——现有 CUDA 测试零改动即验收。⑦ NVCC host-flag 解析（已记录坑）——新 `.cu` 走既有 `zt_target_set_warnings`，复用 `-Xcompiler=-...` dashed 形式，不加新 host flag。 |
 | **验收** | ① 现有 35 项 `CudaBackend/CudaAcceptance/CudaHalf/CudaBFloat16/CudaIndex/CudaMatMul` CUDA 测试全绿（透明性回归，零源码改动——所有张量分配现走池）；② 新增 8 项 `CudaMemPool.*` 全绿（`tests/test_cuda_memory_pool.cu`，NVCC 编译）：`TransparentAllocate`（门面经池）、`BucketHitRate`（free+realloc 命中 `bucket_cache_hits`）、`SlabReuse`（小块经 slab free-list 复用、无新 miss）、`RoutingSlabVsBucket`（256B→slab 计数、1MB→bucket 计数）、`MultiStreamReuse`（跨流命中 `cross_stream_reuse` 递增）、`ReleaseStreamLifecycle`（`release_stream` 后 `cudaStreamDestroy` 无 CUDA 错误）、`EnvDisable`（`ZT_DISABLE_CUDA_CACHE=1` → `direct_allocs` 递增、slab/bucket 计数不变；清空恢复缓存路径）、`PrintStatsNoThrow`（`Tensor::PrintMemoryPoolStats`/`TrimMemoryPool` 不抛）；③ `MultiStreamReuse` 末尾对每个临时流调 `release_stream`——文档化的契约：**任何接触过池内存的流在 `cudaStreamDestroy` 前必须先 `release_stream`**，否则缓存 free-list 仍引用已销毁的流句柄，后续 `bridgeStreams` 会在死流上 `cudaEventRecord`（UB）；④ `tests/test_cuda_stream.cu` 的 6 项 `CudaStream.*`/`CudaEventPool.*`（E-1/E-2）。**非目标**（列未来增强）：slab 跨流偷窃、`AllocationProfiler`（backtrace+demangle）、CUDA graph capture 兼容、pinned host 缓存、`expandable_segments`（PyTorch 的 `cuMemMap` 虚拟地址预留）。 |
 

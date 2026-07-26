@@ -21,7 +21,7 @@
 
 #include <cuda_runtime.h>
 
-#include "core/CUDAEventPool.h"
+#include "core/cuda/CUDAEventPool.h"
 
 #include <atomic>
 #include <cstddef>

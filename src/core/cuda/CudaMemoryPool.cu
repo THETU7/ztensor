@@ -9,14 +9,14 @@
 //
 // Modeled on LichtFeld-Studio's CudaMemoryPool (memory_pool.hpp).
 
-#include "core/CudaMemoryPool.h"
+#include "core/cuda/CudaMemoryPool.h"
 
-#include "core/CUDAEventPool.h"          // bridgeStreams
-#include "core/CUDAStreamContext.h"      // GetCurrentStream
-#include "core/CUDAUtils.h"             // ZT_CUDA_CHECK, CUDAScopedDevice
-#include "core/tensor/internal/DeferredFreeQueue.hpp"
-#include "core/tensor/internal/GPUSlabAllocator.hpp"
-#include "core/tensor/internal/SizeBucketedPool.hpp"
+#include "core/cuda/CUDAEventPool.h"          // bridgeStreams
+#include "core/cuda/CUDAStreamContext.h"      // GetCurrentStream
+#include "core/cuda/CUDAUtils.h"             // ZT_CUDA_CHECK, CUDAScopedDevice
+#include "core/tensor/cuda/internal/DeferredFreeQueue.hpp"
+#include "core/tensor/cuda/internal/GPUSlabAllocator.hpp"
+#include "core/tensor/cuda/internal/SizeBucketedPool.hpp"
 
 #include <algorithm>  // std::remove
 #include <cstdlib>    // std::getenv

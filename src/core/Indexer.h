@@ -29,7 +29,7 @@
 #include "ztensor/zt/Tensor.h"
 #include "ztensor/zt/utility/Log.h"
 
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAUtils.h"
 
 namespace zt::core {
 

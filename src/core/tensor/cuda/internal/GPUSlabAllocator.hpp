@@ -27,7 +27,7 @@
 
 #include <cuda_runtime.h>
 
-#include "core/CUDAEventPool.h"  // bridgeStreams
+#include "core/cuda/CUDAEventPool.h"  // bridgeStreams
 
 #include <array>
 #include <atomic>

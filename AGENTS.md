@@ -107,17 +107,21 @@ env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target cover
 ```
 include/ztensor/zt/   public headers (Tensor.h, TensorKey.h, Blob.h, TensorFactories.h, ...)
 src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal header)
-src/core/CUDAUtils.{h,cu}   ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4; GetStream forwards to thread-local current stream per §8.5.E)
-src/core/CUDAStreamContext.{h,cu}  per-thread current stream + CUDAStreamGuard + WaitForStream (phase 5 §8.5.E E-1, __CUDACC__-gated)
-src/core/CUDAEventPool.{h,cu}  pooled cudaEventDisableTiming events + bridgeStreams (phase 5 §8.5.E E-2, __CUDACC__-gated)
-src/core/CudaMemoryPool.{h,cu}  four-tier cache dispatcher (slab/bucketed/async/direct) — public entry for CUDA alloc (phase 5 §8.5.E E-3c)
-src/core/tensor/internal/  SizeBucketedPool.hpp, GPUSlabAllocator.hpp, DeferredFreeQueue.hpp (phase 5 §8.5.E E-3, header-only, __CUDACC__-gated)
-src/core/MemoryManagerCUDA.cu  thin shim → CudaMemoryPool (alloc/free); cudaMemcpyAsync path unchanged (phase 4, §8.5.E)
+src/core/cuda/         CUDAUtils.{h,cu} — ZT_HOST_DEVICE, CUDAScopedDevice, ZT_CUDA_CHECK, cuda::GetStream (phase 4; GetStream forwards to thread-local current stream per §8.5.E)
+src/core/cuda/         CUDAStreamContext.{h,cu} — per-thread current stream + CUDAStreamGuard + WaitForStream (phase 5 §8.5.E E-1, __CUDACC__-gated)
+src/core/cuda/         CUDAEventPool.{h,cu} — pooled cudaEventDisableTiming events + bridgeStreams (phase 5 §8.5.E E-2, __CUDACC__-gated)
+src/core/cuda/         CudaMemoryPool.{h,cu} — four-tier cache dispatcher (slab/bucketed/async/direct) — public entry for CUDA alloc (phase 5 §8.5.E E-3c)
+src/core/tensor/cuda/internal/  SizeBucketedPool.hpp, GPUSlabAllocator.hpp, DeferredFreeQueue.hpp (phase 5 §8.5.E E-3, header-only, __CUDACC__-gated)
+src/core/cuda/         MemoryManagerCUDA.cu — thin shim → CudaMemoryPool (alloc/free); cudaMemcpyAsync path unchanged (phase 4, §8.5.E)
+src/core/cuda/         TensorCUDA.cu — CUDA-side Tensor methods (cuda(), copy_, etc.)
 src/core/ParallelFor.h     ParallelFor template + ElementWiseKernel_/ParallelForCUDA_ (CUDA path under __CUDACC__)
 src/core/AdvancedIndexing.{h,cpp}  AdvancedIndexPreprocessor + AdvancedIndexer (phase 5 indexing)
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
 src/utility/          Log.cpp (spdlog facade)
-src/kernel/           op quartet Op{.h,.cpp,CPU.cpp,[CUDA.cu]}: Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero (phase 5), MatMul (phase 5 §8.5.A — Eigen CPU / cuBLAS CUDA, NOT ParallelFor)
+src/kernel/           op headers + device dispatchers (.h + .cpp)
+src/kernel/cpu/        CPU implementations (*CPU.cpp): Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero, MatMul, Rand
+src/kernel/cuda/       CUDA implementations (*CUDA.cu): Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero, MatMul, Rand
+                       (MatMul §8.5.A — Eigen CPU / cuBLAS CUDA, NOT ParallelFor)
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
 cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report
 tests/                  GoogleTest suite (gtest linked via find_package, system install)
@@ -295,7 +299,7 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   the variant — that would require `TensorKey.h` to include `Tensor.h`,
   creating a hard cycle.
 - **MatMul is the BLAS exception to the op quartet (DESIGN §8.5.A)**: unlike
-  every other op, `kernel/MatMul{CPU.cpp,CUDA.cu}` does NOT use
+  every other op, `kernel/cpu/MatMulCPU.cpp` + `kernel/cuda/MatMulCUDA.cu` does NOT use
   `ParallelFor`/`Indexer` — it calls Eigen (CPU) / cuBLAS (CUDA) directly.
   Shape/broadcast logic lives in `Tensor.cpp`'s `do_mm`/`do_bmm`/`do_matmul`/
   `do_addmm`, which allocate the output and call `kernel::MatMul` /
@@ -371,10 +375,10 @@ To run individual tests or suites:
 
 Follow DESIGN.md §4.6.3 (the "op quartet") for new operators in phase 3+:
 ```
-src/kernel/Op.h       # public entry + OpCPU (+ OpCUDA under #ifdef)
-src/kernel/Op.cpp     # device dispatch (if IsCPU/IsCUDA)
-src/kernel/OpCPU.cpp  # OpenMP implementation
-src/kernel/OpCUDA.cu  # CUDA implementation (BUILD_CUDA_MODULE only), shared OpImpl.h
+src/kernel/Op.h        # public entry + OpCPU (+ OpCUDA under #ifdef)
+src/kernel/Op.cpp      # device dispatch (if IsCPU/IsCUDA)
+src/kernel/cpu/OpCPU.cpp   # OpenMP implementation
+src/kernel/cuda/OpCUDA.cu  # CUDA implementation (BUILD_CUDA_MODULE only)
 ```
 Validate device consistency + shape broadcastability with `ZT_CHECK_*` at the
 `Op.cpp` entry, then dispatch. CPU path uses `ParallelFor` (phase 3); CUDA

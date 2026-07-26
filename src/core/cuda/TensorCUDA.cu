@@ -10,8 +10,8 @@
 
 #include "ztensor/zt/Tensor.h"
 
-#include "core/CudaMemoryPool.h"
-#include "core/CUDAStreamContext.h"  // GetCurrentStream
+#include "core/cuda/CudaMemoryPool.h"
+#include "core/cuda/CUDAStreamContext.h"  // GetCurrentStream
 
 namespace zt {
 

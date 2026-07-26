@@ -12,8 +12,8 @@
 
 #include <cstddef>
 
-#include "core/CUDAUtils.h"       // cuda::GetStream, CUDAScopedDevice, ZT_CUDA_CHECK
-#include "core/CudaMemoryPool.h"  // CudaMemoryPool::instance()
+#include "core/cuda/CUDAUtils.h"       // cuda::GetStream, CUDAScopedDevice, ZT_CUDA_CHECK
+#include "core/cuda/CudaMemoryPool.h"  // CudaMemoryPool::instance()
 
 namespace zt {
 namespace {

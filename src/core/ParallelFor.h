@@ -23,7 +23,7 @@
 #include "ztensor/zt/utility/Log.h"
 
 #ifdef __CUDACC__
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAUtils.h"
 #endif
 
 namespace zt::core {

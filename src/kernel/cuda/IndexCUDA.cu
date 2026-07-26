@@ -13,7 +13,7 @@
 #include "ztensor/zt/utility/Log.h"
 
 #include "core/AdvancedIndexing.h"
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAUtils.h"
 #include "core/Dispatch.h"
 #include "core/ParallelFor.h"
 #include "kernel/Index.h"

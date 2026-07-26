@@ -10,7 +10,7 @@
 #include "ztensor/zt/Device.h"
 #include "ztensor/zt/utility/Log.h"
 
-#include "core/CUDAUtils.h"
+#include "core/cuda/CUDAUtils.h"
 
 namespace zt {
 namespace cuda {

@@ -5,7 +5,7 @@
 
 #include "ztensor/zt/utility/Log.h"
 
-#include "core/CUDAEventPool.h"
+#include "core/cuda/CUDAEventPool.h"
 
 namespace zt {
 namespace cuda {
