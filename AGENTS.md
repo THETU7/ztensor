@@ -330,6 +330,20 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   goes through `bridgeStreams(from, to)` (pooled `cudaEventDisableTiming` edge
   → `cudaStreamWaitEvent`, host-sync fallback), never a raw reuse — same-stream
   reuse is the only fast path.
+- **KNOWN BUG — slab/bucketed pool aliases concurrent small allocations**: when
+  several small CUDA tensors (≤256 KiB, the slab tier; also seen in the
+  bucketed tier) coexist and a D2D `copy_` runs between them, the pool hands
+  out overlapping storage and the **source** tensor's data gets corrupted (D2D
+  `cudaMemcpyAsync` writes through an aliased pointer). Reproduced minimally:
+  `auto out = zeros({4,2}).cuda(); auto a = arange(0,4).reshape({2,2}).cuda();
+  out.narrow(0,0,2).copy_(a);` — afterwards `a.cpu()` reads denormal garbage
+  and `out` is unchanged. `ZT_DISABLE_CUDA_CACHE=1` (direct `cudaMalloc`, no
+  pool) makes it disappear, so the root cause is in `CudaMemoryPool` /
+  `GPUSlabAllocator` / `SizeBucketedPool` aliasing, **not** in `copy_`/`cat`.
+  This was uncovered wiring up §8.6.C `cat` (correct on CPU; the CUDA failure
+  is this bug). Workaround in tests: use tensors >256 KiB so allocations route
+  past the slab tier, or set `ZT_DISABLE_CUDA_CACHE=1`. Fix is tracked
+  separately (do **not** paper over it in op code — fix the pool).
 
 ## Testing
 
