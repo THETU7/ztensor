@@ -13,6 +13,8 @@
 #   test_blob.cpp          — Blob: ownership modes, counting deleter
 #   test_tensor_creation.cpp — factories: empty, zeros, ones, full, eye, arange,
 #                               from_blob, *_like
+#   test_construct.cpp     — cat/stack/hstack/vstack/dstack, split/chunk,
+#                            repeat/tile, linspace/logspace (DESIGN §8.6.C)
 #   test_tensor_views.cpp  — view, reshape, transpose, permute, squeeze,
 #                             unsqueeze, flatten, slice, expand
 #   test_tensor_copy.cpp   — clone, copy_, to()
@@ -34,6 +36,7 @@ set(ZT_TEST_SOURCES
     test_main.cpp
     test_core_types.cpp
     test_blob.cpp
+    test_construct.cpp
     test_tensor_creation.cpp
     test_tensor_views.cpp
     test_tensor_copy.cpp

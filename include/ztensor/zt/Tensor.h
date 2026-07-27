@@ -134,6 +134,26 @@ public:
     Tensor broadcast_to(IntArrayRef sizes) const { return expand(sizes); }
     Tensor clone() const;
 
+    // ── §8.6.C construction / repetition ──────────────────────────────────
+    // Narrow: zero-copy view of the half-open range [start, start+length)
+    // along `dim`. Like PyTorch's narrow / narrow_copy semantics for the view
+    // half (no copy). Used by cat() to slice the output into per-input slots.
+    Tensor narrow(int64_t dim, int64_t start, int64_t length) const;
+    // Repeat: tile the whole tensor `repeats[i]` times along axis i. Unlike
+    // expand (size-1-only, zero-copy), repeat always materializes a new blob.
+    Tensor repeat(IntArrayRef repeats) const;
+    // NumPy tile semantics: `reps` may be longer than ndim (prepend new axes)
+    // or shorter (treated as 1 for the missing leading axes).
+    Tensor tile(IntArrayRef reps) const;
+    // Split along `dim` into chunks. Returns zero-copy views sharing the
+    // blob (same lifetime model as slice()).
+    std::vector<Tensor> split(int64_t split_size, int64_t dim = 0) const;
+    std::vector<Tensor> split(IntArrayRef split_sizes, int64_t dim = 0) const;
+    // Split into `chunks` approximately equal pieces along `dim` (PyTorch
+    // semantics: the first floor(len/chunks) pieces have size ceil(len/chunks)
+    // and any remainder goes to the trailing smaller pieces).
+    std::vector<Tensor> chunk(int64_t chunks, int64_t dim = 0) const;
+
     // ── conversion ─────────────────────────────────────────────────────────
     Tensor to(TensorOptions options, bool copy = false) const;
     Tensor to(ScalarType dtype, bool copy = false) const;
@@ -330,9 +350,7 @@ public:
     // ── ternary / clamp (§8.6.A) ──────────────────────────────────────────
     /// Element-wise `cond ? a : b`.  `cond` must be Bool; `a` and `b` are
     /// promoted to a common dtype and broadcast with `cond`.
-    static Tensor where(const Tensor& cond,
-                        const Tensor& a,
-                        const Tensor& b);
+    static Tensor where(const Tensor& cond, const Tensor& a, const Tensor& b);
 
     /// Clamp all elements into [min, max].  Either bound may be std::nullopt
     /// to skip that side.  Implemented via maximum/minimum (no new kernel).
@@ -410,19 +428,20 @@ public:
     // ── §8.6.B statistical functions ─────────────────────────────────────
     /// Variance with optional Bessel correction (unbiased = ddof=1).
     /// Integer inputs are promoted to Float.
-    Tensor var(IntArrayRef dims, bool keepdim = false,
+    Tensor var(IntArrayRef dims,
+               bool keepdim = false,
                bool unbiased = true) const;
     Tensor var(bool unbiased = true) const;
 
     /// Standard deviation: sqrt(var(...)).
-    Tensor std(IntArrayRef dims, bool keepdim = false,
+    Tensor std(IntArrayRef dims,
+               bool keepdim = false,
                bool unbiased = true) const;
     Tensor std(bool unbiased = true) const;
 
     /// p-norm along specified axes.  p=0 (count nonzero), p=1 (L1),
     /// p=2 (L2 / Frobenius), p=-1 (infinity / max-norm).
-    Tensor norm(const Scalar& p, IntArrayRef dims,
-                bool keepdim = false) const;
+    Tensor norm(const Scalar& p, IntArrayRef dims, bool keepdim = false) const;
     Tensor norm(const Scalar& p = Scalar(2)) const;
 
     // ── §8.6.B scan (cumulative operations along an axis) ────────────────

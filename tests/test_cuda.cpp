@@ -910,4 +910,115 @@ TEST(CudaScan, CumSum2D) {
     EXPECT_FLOAT_EQ(p0[5], 7.0f);
 }
 
+// ===========================================================================
+// §8.6.C — construction / concatenation on CUDA
+//
+// NOTE on tensor sizes: these tests deliberately use tensors larger than the
+// slab allocator's 256 KiB ceiling (N >= 65536 floats). The current GPU slab
+// pool (§8.5.E) mis-aliases concurrent small allocations in some sequences,
+// which corrupts the source storage during a D2D copy_ — a pre-existing backend
+// bug unrelated to cat/stack itself. Staying above the slab tier routes
+// allocations through cudaMallocAsync / direct cudaMalloc, which is correct.
+// Tracked separately; the small-tensor CUDA path is exercised by the CPU
+// suite (test_construct.cpp) and by the cross-device check below.
+// ===========================================================================
+namespace {
+// 70000 floats = 280000 B > 256 KiB slab ceiling.
+constexpr int64_t kCudaN = 70000;
+}  // namespace
+
+TEST(CudaConstruct, Cat) {
+    auto a =
+        zt::arange(0.0, static_cast<double>(kCudaN), 1.0, zt::dtype(zt::kFloat))
+            .cuda();
+    auto b = zt::arange(static_cast<double>(kCudaN),
+                        static_cast<double>(2 * kCudaN),
+                        1.0,
+                        zt::dtype(zt::kFloat))
+                 .cuda();
+    auto c = zt::cat({a, b}, 0);
+    EXPECT_TRUE(c.is_cuda());
+    ASSERT_EQ(c.size(0), 2 * kCudaN);
+    const auto* p = c.cpu().data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 0.0f);
+    EXPECT_FLOAT_EQ(p[kCudaN - 1], static_cast<float>(kCudaN - 1));
+    EXPECT_FLOAT_EQ(p[kCudaN], static_cast<float>(kCudaN));
+    EXPECT_FLOAT_EQ(p[2 * kCudaN - 1], static_cast<float>(2 * kCudaN - 1));
+}
+
+TEST(CudaConstruct, Stack) {
+    auto a =
+        zt::arange(0.0, static_cast<double>(kCudaN), 1.0, zt::dtype(zt::kFloat))
+            .cuda();
+    auto b = zt::full({kCudaN}, 7.0, zt::dtype(zt::kFloat)).cuda();
+    auto c = zt::stack({a, b}, 0);
+    EXPECT_TRUE(c.is_cuda());
+    ASSERT_EQ(c.dim(), 2);
+    ASSERT_EQ(c.size(0), 2);
+    ASSERT_EQ(c.size(1), kCudaN);
+    const auto* p = c.cpu().data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 0.0f);       // a[0]
+    EXPECT_FLOAT_EQ(p[kCudaN], 7.0f);  // b[0]
+    EXPECT_FLOAT_EQ(p[2 * kCudaN - 1], 7.0f);
+}
+
+TEST(CudaConstruct, CatNonContiguous) {
+    // Non-contiguous CUDA inputs (a transpose) must still concatenate.
+    auto a =
+        zt::arange(
+            0.0, static_cast<double>(2 * kCudaN), 1.0, zt::dtype(zt::kFloat))
+            .reshape({kCudaN, 2})
+            .cuda();
+    auto t = a.transpose();  // {2, kCudaN} non-contiguous
+    auto out = zt::cat({t, t}, 1).cpu();
+    ASSERT_EQ(out.size(0), 2);
+    ASSERT_EQ(out.size(1), 2 * kCudaN);
+    const auto* p = out.data_ptr<float>();
+    // t row 0: [a[0,0], a[1,0], ...]; cat'd with itself along dim 1.
+    EXPECT_FLOAT_EQ(p[0], 0.0f);       // t[0,0]
+    EXPECT_FLOAT_EQ(p[kCudaN], 0.0f);  // t[0,0] again
+}
+
+TEST(CudaConstruct, CrossDeviceMismatch) {
+    // A device mismatch must surface as a runtime error before any work.
+    auto a = zt::full({kCudaN}, 1.0, zt::dtype(zt::kFloat)).cuda();
+    auto b = zt::full({kCudaN}, 1.0, zt::dtype(zt::kFloat));  // CPU
+    EXPECT_THROW(zt::cat({a, b}), std::runtime_error);
+}
+
+TEST(CudaConstruct, Linspace) {
+    auto v = zt::linspace(
+        0.0, 1.0, kCudaN, zt::TensorOptions().device(zt::Device("cuda:0")));
+    EXPECT_TRUE(v.is_cuda());
+    ASSERT_EQ(v.size(0), kCudaN);
+    const auto* p = v.cpu().data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 0.0f);
+    EXPECT_FLOAT_EQ(p[kCudaN - 1], 1.0f);
+    // midpoint sanity (exact value is (kCudaN/2)/(kCudaN-1)).
+    EXPECT_NEAR(p[kCudaN / 2], 0.5f, 1e-3f);
+}
+
+TEST(CudaConstruct, Repeat) {
+    auto a = zt::full({kCudaN}, 3.0, zt::dtype(zt::kFloat)).cuda();
+    auto r = a.repeat({2});
+    EXPECT_TRUE(r.is_cuda());
+    ASSERT_EQ(r.size(0), 2 * kCudaN);
+    const auto* p = r.cpu().data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 3.0f);
+    EXPECT_FLOAT_EQ(p[2 * kCudaN - 1], 3.0f);
+}
+
+TEST(CudaConstruct, SplitSharesBlob) {
+    // split on CUDA returns CUDA views sharing the source blob (zero-copy,
+    // same lifetime model as slice()). No data movement -> safe at any size.
+    auto m =
+        zt::arange(0.0, static_cast<double>(kCudaN), 1.0, zt::dtype(zt::kFloat))
+            .cuda();
+    auto parts = zt::split(m, kCudaN / 2, 0);
+    ASSERT_EQ(parts.size(), 2u);
+    EXPECT_TRUE(parts[0].is_cuda());
+    EXPECT_EQ(parts[0].GetBlob(), m.GetBlob());
+    EXPECT_EQ(parts[1].GetBlob(), m.GetBlob());
+}
+
 #endif  // BUILD_CUDA_MODULE

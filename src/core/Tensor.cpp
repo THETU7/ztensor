@@ -764,6 +764,26 @@ Tensor Tensor::expand(IntArrayRef sizes) const {
     return Tensor(ns, nst, data_ptr_, dtype_, blob_);
 }
 
+Tensor Tensor::narrow(int64_t dim, int64_t start, int64_t length) const {
+    ZT_CHECK(length >= 0, "narrow: length {} must be non-negative", length);
+    const auto ndim = this->dim();
+    dim = wrap_dim(dim, ndim);
+    const int64_t len = shape_[dim];
+    ZT_CHECK(start >= 0 && start + length <= len,
+             "narrow: range [{}, {}) out of bounds for size {} along dim {}",
+             start,
+             start + length,
+             len,
+             dim);
+    ShapeVector ns = shape_;
+    ShapeVector nst = strides_;
+    ns[dim] = length;
+    // strides unchanged — only the base pointer shifts.
+    auto* base = static_cast<std::uint8_t*>(data_ptr_) +
+                 start * strides_[dim] * element_size();
+    return Tensor(ns, nst, base, dtype_, blob_);
+}
+
 // ---------------------------------------------------------------------------
 // to()
 // ---------------------------------------------------------------------------
@@ -1833,6 +1853,91 @@ std::pair<Tensor, Tensor> Tensor::cummin(int64_t dim) const {
         indices.copy_(idx_cpu);
     }
     return {values, indices};
+}
+
+// ---------------------------------------------------------------------------
+// construction / repetition (DESIGN §8.6.C)
+// ---------------------------------------------------------------------------
+
+// repeat() does a real copy along every axis (unlike expand, which only
+// broadcasts size-1 dims via stride 0). The output always owns a fresh blob.
+//
+// Trick (matches PyTorch's implementation): build a 2*rank view of the source
+// whose axes are interleaved as [reps0, src0, reps1, src1, ...] and whose
+// strides are [0, st0, 0, st1, ...] — i.e. a stride-0 "reps" axis immediately
+// followed by its corresponding source axis. Making that view contiguous
+// materializes one full copy per tile, in the row-major order PyTorch
+// expects (each source row is tiled along its own axis before the next axis
+// repeats the block). A final reshape collapses each (ri, si) pair into ri*si.
+Tensor Tensor::repeat(IntArrayRef repeats) const {
+    const auto ndim = this->dim();
+    ZT_CHECK(static_cast<int64_t>(repeats.size()) >= ndim,
+             "repeat: repeats rank {} < tensor ndim {}",
+             repeats.size(),
+             ndim);
+    for (std::size_t i = 0; i < repeats.size(); ++i) {
+        ZT_CHECK(repeats[i] >= 0,
+                 "repeat: count {} must be non-negative",
+                 repeats[i]);
+    }
+    // Prepend size-1 axes so the source rank matches `repeats`.
+    const std::size_t extra = repeats.size() - ndim;
+    Tensor src = *this;
+    for (std::size_t i = 0; i < extra; ++i) src = src.unsqueeze(0);
+    const std::size_t rank = repeats.size();
+
+    // Interleaved [reps_i, src_i, ...] view with reps-stride 0.
+    ShapeVector view_shape;
+    ShapeVector view_strides;
+    view_shape.reserve(2 * rank);
+    view_strides.reserve(2 * rank);
+    for (std::size_t i = 0; i < rank; ++i) {
+        view_shape.push_back(repeats[i]);  // reps axis
+        view_strides.push_back(0);         // stride 0 -> reuse
+        view_shape.push_back(src.size(static_cast<int64_t>(i)));  // src axis
+        view_strides.push_back(src.stride(static_cast<int64_t>(i)));
+    }
+    Tensor tiled(
+        view_shape, view_strides, src.data_ptr(), dtype_, src.GetBlob());
+    // Materialize (single contiguous copy) and collapse the interleaved pairs.
+    ShapeVector out_shape;
+    out_shape.reserve(rank);
+    for (std::size_t i = 0; i < rank; ++i)
+        out_shape.push_back(repeats[i] * src.size(static_cast<int64_t>(i)));
+    return tiled.contiguous().reshape(
+        IntArrayRef(out_shape.data(), out_shape.size()));
+}
+
+// NumPy tile: if reps has more entries than ndim, prepend new size-1 axes; if
+// fewer, the missing leading entries are treated as 1. Then it's just repeat.
+Tensor Tensor::tile(IntArrayRef reps) const {
+    const auto ndim = this->dim();
+    ShapeVector full_reps;
+    if (static_cast<std::size_t>(ndim) >= reps.size()) {
+        const std::size_t lead = static_cast<std::size_t>(ndim) - reps.size();
+        for (std::size_t i = 0; i < lead; ++i) full_reps.push_back(1);
+    }
+    for (const auto r : reps) {
+        ZT_CHECK(r >= 0, "tile: rep {} must be non-negative", r);
+        full_reps.push_back(r);
+    }
+    // Prepend size-1 axes so the source rank matches full_reps.
+    Tensor src = *this;
+    while (static_cast<std::size_t>(src.dim()) < full_reps.size())
+        src = src.unsqueeze(0);
+    return src.repeat(IntArrayRef(full_reps.data(), full_reps.size()));
+}
+
+std::vector<Tensor> Tensor::split(int64_t split_size, int64_t dim) const {
+    return zt::split(*this, split_size, dim);
+}
+
+std::vector<Tensor> Tensor::split(IntArrayRef split_sizes, int64_t dim) const {
+    return zt::split(*this, split_sizes, dim);
+}
+
+std::vector<Tensor> Tensor::chunk(int64_t chunks, int64_t dim) const {
+    return zt::chunk(*this, chunks, dim);
 }
 
 // ---------------------------------------------------------------------------
