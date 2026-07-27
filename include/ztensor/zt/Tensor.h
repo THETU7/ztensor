@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -212,6 +213,138 @@ public:
     Tensor gt(Scalar other) const;
     Tensor ge(Scalar other) const;
 
+    // ── unary math (out-of-place, §8.6.A) ──────────────────────────────────
+    Tensor abs() const;
+    Tensor sqrt() const;
+    Tensor rsqrt() const;
+    Tensor exp() const;
+    Tensor expm1() const;
+    Tensor log() const;
+    Tensor log2() const;
+    Tensor log10() const;
+    Tensor log1p() const;
+    Tensor sin() const;
+    Tensor cos() const;
+    Tensor tan() const;
+    Tensor sinh() const;
+    Tensor cosh() const;
+    Tensor tanh() const;
+    Tensor asin() const;
+    Tensor acos() const;
+    Tensor atan() const;
+    Tensor sigmoid() const;
+    Tensor reciprocal() const;
+    Tensor frac() const;
+    Tensor floor() const;
+    Tensor ceil() const;
+    Tensor round() const;
+    Tensor trunc() const;
+    Tensor sign() const;
+    Tensor logical_not() const;
+    Tensor bitwise_not() const;
+
+    // ── unary math (inplace, §8.6.A) ──────────────────────────────────────
+    Tensor& abs_();
+    Tensor& sqrt_();
+    Tensor& rsqrt_();
+    Tensor& exp_();
+    Tensor& expm1_();
+    Tensor& log_();
+    Tensor& log2_();
+    Tensor& log10_();
+    Tensor& log1p_();
+    Tensor& sin_();
+    Tensor& cos_();
+    Tensor& tan_();
+    Tensor& sinh_();
+    Tensor& cosh_();
+    Tensor& tanh_();
+    Tensor& asin_();
+    Tensor& acos_();
+    Tensor& atan_();
+    Tensor& sigmoid_();
+    Tensor& reciprocal_();
+    Tensor& frac_();
+    Tensor& floor_();
+    Tensor& ceil_();
+    Tensor& round_();
+    Tensor& trunc_();
+    Tensor& sign_();
+    Tensor& logical_not_();
+    Tensor& bitwise_not_();
+
+    // ── binary math (out-of-place, §8.6.A) ────────────────────────────────
+    Tensor pow(const Tensor& other) const;
+    Tensor fmod(const Tensor& other) const;
+    Tensor remainder(const Tensor& other) const;
+    Tensor maximum(const Tensor& other) const;
+    Tensor minimum(const Tensor& other) const;
+    Tensor atan2(const Tensor& other) const;
+    Tensor hypot(const Tensor& other) const;
+    Tensor logical_and(const Tensor& other) const;
+    Tensor logical_or(const Tensor& other) const;
+    Tensor logical_xor(const Tensor& other) const;
+    Tensor bitwise_and(const Tensor& other) const;
+    Tensor bitwise_or(const Tensor& other) const;
+    Tensor bitwise_xor(const Tensor& other) const;
+    Tensor lshift(const Tensor& other) const;
+    Tensor rshift(const Tensor& other) const;
+    // Scalar overloads
+    Tensor pow(Scalar other) const;
+    Tensor fmod(Scalar other) const;
+    Tensor remainder(Scalar other) const;
+    Tensor maximum(Scalar other) const;
+    Tensor minimum(Scalar other) const;
+    Tensor atan2(Scalar other) const;
+    Tensor hypot(Scalar other) const;
+    Tensor logical_and(Scalar other) const;
+    Tensor logical_or(Scalar other) const;
+    Tensor logical_xor(Scalar other) const;
+    Tensor bitwise_and(Scalar other) const;
+    Tensor bitwise_or(Scalar other) const;
+    Tensor bitwise_xor(Scalar other) const;
+    Tensor lshift(Scalar other) const;
+    Tensor rshift(Scalar other) const;
+
+    // ── binary math (inplace, §8.6.A) ─────────────────────────────────────
+    Tensor& pow_(const Tensor& other);
+    Tensor& fmod_(const Tensor& other);
+    Tensor& remainder_(const Tensor& other);
+    Tensor& maximum_(const Tensor& other);
+    Tensor& minimum_(const Tensor& other);
+    Tensor& logical_and_(const Tensor& other);
+    Tensor& logical_or_(const Tensor& other);
+    Tensor& logical_xor_(const Tensor& other);
+    Tensor& bitwise_and_(const Tensor& other);
+    Tensor& bitwise_or_(const Tensor& other);
+    Tensor& bitwise_xor_(const Tensor& other);
+    Tensor& lshift_(const Tensor& other);
+    Tensor& rshift_(const Tensor& other);
+    // Scalar inplace
+    Tensor& pow_(Scalar other);
+    Tensor& fmod_(Scalar other);
+    Tensor& remainder_(Scalar other);
+    Tensor& maximum_(Scalar other);
+    Tensor& minimum_(Scalar other);
+
+    // ── ternary / clamp (§8.6.A) ──────────────────────────────────────────
+    /// Element-wise `cond ? a : b`.  `cond` must be Bool; `a` and `b` are
+    /// promoted to a common dtype and broadcast with `cond`.
+    static Tensor where(const Tensor& cond,
+                        const Tensor& a,
+                        const Tensor& b);
+
+    /// Clamp all elements into [min, max].  Either bound may be std::nullopt
+    /// to skip that side.  Implemented via maximum/minimum (no new kernel).
+    Tensor clamp(const std::optional<Scalar>& min,
+                 const std::optional<Scalar>& max) const;
+    Tensor clamp(Scalar min, Scalar max) const;
+    Tensor clamp_min(Scalar min) const;
+    Tensor clamp_max(Scalar max) const;
+    Tensor& clamp_(Scalar min, Scalar max);
+    Tensor& clamp_min_(Scalar min);
+    Tensor& clamp_max_(Scalar max);
+
     // ── indexing ───────────────────────────────────────────────────────────
     // Read: `t.index({Index(1), Slice(0,3), Tensor(idx)})`. With no Tensor
     // keys present the result is a zero-copy view (basic indexing: int +
@@ -397,5 +530,12 @@ inline Tensor operator<(Scalar a, const Tensor& b) { return b.gt(a); }
 inline Tensor operator<=(Scalar a, const Tensor& b) { return b.ge(a); }
 inline Tensor operator>(Scalar a, const Tensor& b) { return b.lt(a); }
 inline Tensor operator>=(Scalar a, const Tensor& b) { return b.le(a); }
+
+// pow: Tensor ↔ Tensor / Scalar (triple overload, §8.6.A).
+inline Tensor pow(const Tensor& a, const Tensor& b) { return a.pow(b); }
+inline Tensor pow(const Tensor& a, Scalar b) { return a.pow(b); }
+// pow(Scalar, Tensor): construct a 0-d tensor for the base so
+// `pow(3.0, t)` correctly computes 3^t (not t^3).
+Tensor pow(Scalar a, const Tensor& b);  // defined in Tensor.cpp
 
 }  // namespace zt

@@ -43,6 +43,8 @@ set(_zt_sources
     kernel/cpu/BinaryEWCPU.cpp
     kernel/UnaryEW.cpp
     kernel/cpu/UnaryEWCPU.cpp
+    kernel/TernaryEW.cpp
+    kernel/cpu/TernaryEWCPU.cpp
     kernel/Copy.cpp
     kernel/cpu/CopyCPU.cpp
     kernel/Reduction.cpp
@@ -77,6 +79,7 @@ if(BUILD_CUDA_MODULE)
         kernel/cuda/FillCUDA.cu
         kernel/cuda/BinaryEWCUDA.cu
         kernel/cuda/UnaryEWCUDA.cu
+        kernel/cuda/TernaryEWCUDA.cu
         kernel/cuda/CopyCUDA.cu
         kernel/cuda/ReductionCUDA.cu
         kernel/cuda/IndexCUDA.cu

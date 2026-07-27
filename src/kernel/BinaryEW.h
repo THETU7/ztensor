@@ -1,9 +1,8 @@
 // ztensor/kernel/BinaryEW.h
 //
-// Binary element-wise kernel covering arithmetic (Add/Sub/Mul/Div) and
-// comparisons (Eq/Ne/Lt/Le/Gt/Ge). Arithmetic runs ALL_SAME (caller
-// pre-promotes lhs/rhs/dst to one dtype); comparisons run
-// INPUT_SAME_OUTPUT_BOOL (lhs/rhs share dtype, dst is Bool).
+// Binary element-wise kernel covering arithmetic (Add/Sub/Mul/Div),
+// comparisons (Eq/Ne/Lt/Le/Gt/Ge), extended arithmetic (Pow/Fmod/...),
+// logical (And/Or/Xor → Bool output), and bitwise ops (§8.6.A).
 
 #pragma once
 
@@ -14,18 +13,40 @@
 namespace zt::kernel {
 
 enum class BinaryEWOpCode : std::uint8_t {
-    // Arithmetic (dst dtype == lhs/rhs dtype).
+    // ── arithmetic (dst dtype == lhs/rhs dtype) ─────────────────────────
     Add,
     Sub,
     Mul,
     Div,
-    // Comparisons (dst dtype == Bool).
+
+    // ── comparisons (dst dtype == Bool) ─────────────────────────────────
     Eq,
     Ne,
     Lt,
     Le,
     Gt,
     Ge,
+
+    // ── extended arithmetic (ALL_SAME dispatch) ────────────────────────
+    Pow,
+    Fmod,
+    Remainder,
+    Maximum,
+    Minimum,
+    Atan2,
+    Hypot,
+
+    // ── logical (Bool output, same as comparisons) ─────────────────────
+    LogicalAnd,
+    LogicalOr,
+    LogicalXor,
+
+    // ── bitwise (ALL_SAME, integral only) ──────────────────────────────
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    Lshift,
+    Rshift,
 };
 
 /// `dst = op(lhs, rhs)` element-wise with broadcasting (lhs/rhs broadcast to

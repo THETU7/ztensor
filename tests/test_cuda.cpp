@@ -773,4 +773,65 @@ TEST(CudaBFloat16, Parity) {
     }
 }
 
+// ===========================================================================
+// CUDA unary math (§8.6.A) — smoke that common ops run on device.
+// ===========================================================================
+
+TEST(CudaUnary, Abs) {
+    auto a = zt::full({4}, zt::Scalar(-3.0F), zt::dtype(zt::kFloat)).cuda();
+    auto r = a.abs().cpu();
+    for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 3.0F);
+}
+
+TEST(CudaUnary, Sqrt) {
+    auto a = zt::full({4}, zt::Scalar(4.0F), zt::dtype(zt::kFloat)).cuda();
+    auto r = a.sqrt().cpu();
+    for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 2.0F);
+}
+
+TEST(CudaUnary, Exp) {
+    auto a = zt::full({4}, zt::Scalar(1.0F), zt::dtype(zt::kFloat)).cuda();
+    auto r = a.exp().cpu();
+    EXPECT_NEAR(r.data_ptr<float>()[0], std::exp(1.0F), 1e-4F);
+}
+
+TEST(CudaUnary, Floor) {
+    auto a = zt::full({4}, zt::Scalar(1.7F), zt::dtype(zt::kFloat)).cuda();
+    auto r = a.floor().cpu();
+    for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 1.0F);
+}
+
+TEST(CudaUnary, Sigmoid) {
+    auto a = zt::full({4}, zt::Scalar(0.0F), zt::dtype(zt::kFloat)).cuda();
+    auto r = a.sigmoid().cpu();
+    for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 0.5F);
+}
+
+TEST(CudaUnary, LogicalNot) {
+    auto a = zt::full({4}, zt::Scalar(true), zt::dtype(zt::kBool)).cuda();
+    auto r = a.logical_not().cpu();
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(r.data_ptr<bool>()[i]);
+}
+
+// ===========================================================================
+// CUDA ternary / where (§8.6.A)
+// ===========================================================================
+
+TEST(CudaTernary, Where) {
+    auto cond = zt::full({4}, zt::Scalar(true), zt::dtype(zt::kBool)).cuda();
+    auto a_val = zt::full({4}, zt::Scalar(7.0F), zt::dtype(zt::kFloat)).cuda();
+    auto b_val = zt::full({4}, zt::Scalar(8.0F), zt::dtype(zt::kFloat)).cuda();
+    auto r = zt::Tensor::where(cond, a_val, b_val).cpu();
+    for (int i = 0; i < 4; ++i)
+        EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 7.0F);
+}
+
+TEST(CudaTernary, WhereBroadcast) {
+    auto cond = zt::full({1}, zt::Scalar(false), zt::dtype(zt::kBool)).cuda();
+    auto a_val = zt::full({4}, zt::Scalar(1), zt::dtype(zt::kInt)).cuda();
+    auto b_val = zt::full({4}, zt::Scalar(2), zt::dtype(zt::kInt)).cuda();
+    auto r = zt::Tensor::where(cond, a_val, b_val).cpu();
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(r.data_ptr<int32_t>()[i], 2);
+}
+
 #endif  // BUILD_CUDA_MODULE

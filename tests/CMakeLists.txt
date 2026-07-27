@@ -39,6 +39,8 @@ set(ZT_TEST_SOURCES
     test_tensor_copy.cpp
     test_tensor_assignment.cpp
     test_element_wise.cpp
+    test_unary_math.cpp
+    test_binary_math.cpp
     test_reduction.cpp
     test_index.cpp
     test_half.cpp

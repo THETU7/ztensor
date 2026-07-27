@@ -32,6 +32,7 @@
 #include "kernel/NonZero.h"
 #include "kernel/Rand.h"
 #include "kernel/Reduction.h"
+#include "kernel/TernaryEW.h"
 #include "kernel/UnaryEW.h"
 
 namespace zt {
@@ -1007,6 +1008,242 @@ Tensor Tensor::ge(Scalar other) const {
 Tensor operator/(Scalar a, const Tensor& b) {
     return binary_arith(
         scalar_to_tensor(a, b.device()), b, kernel::BinaryEWOpCode::Div);
+}
+
+Tensor pow(Scalar a, const Tensor& b) {
+    return scalar_to_tensor(a, b.device()).pow(b);
+}
+
+// ── §8.6.A helpers ─────────────────────────────────────────────────────────
+
+// Run a logical BinaryEW (And/Or/Xor): Bool output, INPUT_SAME_OUTPUT_BOOL.
+Tensor binary_logical(const Tensor& self,
+                      const Tensor& other,
+                      kernel::BinaryEWOpCode op) {
+    ZT_CHECK(self.device() == other.device(),
+             "logical op: device mismatch ({} vs {})",
+             self.device().string(),
+             other.device().string());
+    const ScalarType in_dtype =
+        promoteTypes(self.scalar_type(), other.scalar_type());
+    const Tensor lhs = self.to(in_dtype);
+    const Tensor rhs = other.to(in_dtype);
+    const Tensor::ShapeVector shape = broadcast_shape(lhs, rhs);
+    Tensor out(shape, ScalarType::Bool, self.device());
+    kernel::BinaryEW(lhs, rhs, out, op);
+    return out;
+}
+
+// Run a bitwise BinaryEW: ALL_SAME, integral only.
+Tensor binary_bitwise(const Tensor& self,
+                      const Tensor& other,
+                      kernel::BinaryEWOpCode op) {
+    ZT_CHECK(self.device() == other.device(),
+             "bitwise op: device mismatch ({} vs {})",
+             self.device().string(),
+             other.device().string());
+    const ScalarType out_dtype =
+        promoteTypes(self.scalar_type(), other.scalar_type());
+    const Tensor lhs = self.to(out_dtype);
+    const Tensor rhs = other.to(out_dtype);
+    const Tensor::ShapeVector shape = broadcast_shape(lhs, rhs);
+    Tensor out(shape, out_dtype, self.device());
+    kernel::BinaryEW(lhs, rhs, out, op);
+    return out;
+}
+
+// Run a ternary element-wise op (Where): cond (Bool) + a + b → same dtype as a.
+Tensor ternary_ew(const Tensor& cond,
+                  const Tensor& a,
+                  const Tensor& b,
+                  kernel::TernaryEWOpCode op) {
+    ZT_CHECK(cond.scalar_type() == ScalarType::Bool,
+             "ternary op: cond must be Bool, got {}",
+             toString(cond.scalar_type()));
+    const ScalarType out_dtype =
+        promoteTypes(a.scalar_type(), b.scalar_type());
+    const Tensor pa = a.to(out_dtype);
+    const Tensor pb = b.to(out_dtype);
+    // Broadcast all three together.
+    const Tensor::ShapeVector shape_ab = broadcast_shape(pa, pb);
+    // Full 3-way broadcast: broadcast cond against shape_ab.
+    const auto v_cond = core::BroadcastedShape(
+        cond.sizes(),
+        IntArrayRef(shape_ab.data(), shape_ab.size()));
+    const Tensor::ShapeVector shape(v_cond.begin(), v_cond.end());
+    // Convert to IntArrayRef for expand().
+    const IntArrayRef shape_ref(shape.data(), shape.size());
+    // Expand cond/a/b to the full output shape.
+    Tensor c_exp = cond.expand(shape_ref).contiguous();
+    Tensor a_exp = pa.expand(shape_ref).contiguous();
+    Tensor b_exp = pb.expand(shape_ref).contiguous();
+    Tensor out(shape, out_dtype, a.device());
+    kernel::TernaryEW(c_exp, a_exp, b_exp, out, op);
+    return out;
+}
+
+// ── §8.6.A unary math (out-of-place) ───────────────────────────────────────
+
+Tensor Tensor::abs() const { return unary_ew(*this, kernel::UnaryEWOpCode::Abs); }
+Tensor Tensor::sqrt() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sqrt); }
+Tensor Tensor::rsqrt() const { return unary_ew(*this, kernel::UnaryEWOpCode::Rsqrt); }
+Tensor Tensor::exp() const { return unary_ew(*this, kernel::UnaryEWOpCode::Exp); }
+Tensor Tensor::expm1() const { return unary_ew(*this, kernel::UnaryEWOpCode::Expm1); }
+Tensor Tensor::log() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log); }
+Tensor Tensor::log2() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log2); }
+Tensor Tensor::log10() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log10); }
+Tensor Tensor::log1p() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log1p); }
+Tensor Tensor::sin() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sin); }
+Tensor Tensor::cos() const { return unary_ew(*this, kernel::UnaryEWOpCode::Cos); }
+Tensor Tensor::tan() const { return unary_ew(*this, kernel::UnaryEWOpCode::Tan); }
+Tensor Tensor::sinh() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sinh); }
+Tensor Tensor::cosh() const { return unary_ew(*this, kernel::UnaryEWOpCode::Cosh); }
+Tensor Tensor::tanh() const { return unary_ew(*this, kernel::UnaryEWOpCode::Tanh); }
+Tensor Tensor::asin() const { return unary_ew(*this, kernel::UnaryEWOpCode::Asin); }
+Tensor Tensor::acos() const { return unary_ew(*this, kernel::UnaryEWOpCode::Acos); }
+Tensor Tensor::atan() const { return unary_ew(*this, kernel::UnaryEWOpCode::Atan); }
+Tensor Tensor::sigmoid() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sigmoid); }
+Tensor Tensor::reciprocal() const { return unary_ew(*this, kernel::UnaryEWOpCode::Reciprocal); }
+Tensor Tensor::frac() const { return unary_ew(*this, kernel::UnaryEWOpCode::Frac); }
+Tensor Tensor::floor() const { return unary_ew(*this, kernel::UnaryEWOpCode::Floor); }
+Tensor Tensor::ceil() const { return unary_ew(*this, kernel::UnaryEWOpCode::Ceil); }
+Tensor Tensor::round() const { return unary_ew(*this, kernel::UnaryEWOpCode::Round); }
+Tensor Tensor::trunc() const { return unary_ew(*this, kernel::UnaryEWOpCode::Trunc); }
+Tensor Tensor::sign() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sign); }
+Tensor Tensor::logical_not() const { return unary_ew(*this, kernel::UnaryEWOpCode::LogicalNot); }
+Tensor Tensor::bitwise_not() const { return unary_ew(*this, kernel::UnaryEWOpCode::BitwiseNot); }
+
+// ── §8.6.A unary math (inplace) ────────────────────────────────────────────
+
+Tensor& Tensor::abs_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Abs)); }
+Tensor& Tensor::sqrt_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sqrt)); }
+Tensor& Tensor::rsqrt_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Rsqrt)); }
+Tensor& Tensor::exp_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Exp)); }
+Tensor& Tensor::expm1_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Expm1)); }
+Tensor& Tensor::log_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log)); }
+Tensor& Tensor::log2_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log2)); }
+Tensor& Tensor::log10_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log10)); }
+Tensor& Tensor::log1p_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log1p)); }
+Tensor& Tensor::sin_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sin)); }
+Tensor& Tensor::cos_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Cos)); }
+Tensor& Tensor::tan_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Tan)); }
+Tensor& Tensor::sinh_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sinh)); }
+Tensor& Tensor::cosh_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Cosh)); }
+Tensor& Tensor::tanh_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Tanh)); }
+Tensor& Tensor::asin_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Asin)); }
+Tensor& Tensor::acos_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Acos)); }
+Tensor& Tensor::atan_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Atan)); }
+Tensor& Tensor::sigmoid_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sigmoid)); }
+Tensor& Tensor::reciprocal_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Reciprocal)); }
+Tensor& Tensor::frac_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Frac)); }
+Tensor& Tensor::floor_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Floor)); }
+Tensor& Tensor::ceil_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Ceil)); }
+Tensor& Tensor::round_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Round)); }
+Tensor& Tensor::trunc_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Trunc)); }
+Tensor& Tensor::sign_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sign)); }
+Tensor& Tensor::logical_not_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::LogicalNot)); }
+Tensor& Tensor::bitwise_not_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::BitwiseNot)); }
+
+// ── §8.6.A binary math (out-of-place, Tensor operand) ──────────────────────
+
+Tensor Tensor::pow(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Pow); }
+Tensor Tensor::fmod(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Fmod); }
+Tensor Tensor::remainder(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Remainder); }
+Tensor Tensor::maximum(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Maximum); }
+Tensor Tensor::minimum(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Minimum); }
+Tensor Tensor::atan2(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Atan2); }
+Tensor Tensor::hypot(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Hypot); }
+Tensor Tensor::logical_and(const Tensor& other) const { return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalAnd); }
+Tensor Tensor::logical_or(const Tensor& other) const { return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalOr); }
+Tensor Tensor::logical_xor(const Tensor& other) const { return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalXor); }
+Tensor Tensor::bitwise_and(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseAnd); }
+Tensor Tensor::bitwise_or(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseOr); }
+Tensor Tensor::bitwise_xor(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseXor); }
+Tensor Tensor::lshift(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::Lshift); }
+Tensor Tensor::rshift(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::Rshift); }
+
+// ── §8.6.A binary math (out-of-place, Scalar operand) ─────────────────────
+
+Tensor Tensor::pow(Scalar other) const { return pow(scalar_to_tensor(other, device())); }
+Tensor Tensor::fmod(Scalar other) const { return fmod(scalar_to_tensor(other, device())); }
+Tensor Tensor::remainder(Scalar other) const { return remainder(scalar_to_tensor(other, device())); }
+Tensor Tensor::maximum(Scalar other) const { return maximum(scalar_to_tensor(other, device())); }
+Tensor Tensor::minimum(Scalar other) const { return minimum(scalar_to_tensor(other, device())); }
+Tensor Tensor::atan2(Scalar other) const { return atan2(scalar_to_tensor(other, device())); }
+Tensor Tensor::hypot(Scalar other) const { return hypot(scalar_to_tensor(other, device())); }
+Tensor Tensor::logical_and(Scalar other) const { return logical_and(scalar_to_tensor(other, device())); }
+Tensor Tensor::logical_or(Scalar other) const { return logical_or(scalar_to_tensor(other, device())); }
+Tensor Tensor::logical_xor(Scalar other) const { return logical_xor(scalar_to_tensor(other, device())); }
+Tensor Tensor::bitwise_and(Scalar other) const { return bitwise_and(scalar_to_tensor(other, device())); }
+Tensor Tensor::bitwise_or(Scalar other) const { return bitwise_or(scalar_to_tensor(other, device())); }
+Tensor Tensor::bitwise_xor(Scalar other) const { return bitwise_xor(scalar_to_tensor(other, device())); }
+Tensor Tensor::lshift(Scalar other) const { return lshift(scalar_to_tensor(other, device())); }
+Tensor Tensor::rshift(Scalar other) const { return rshift(scalar_to_tensor(other, device())); }
+
+// ── §8.6.A binary math (inplace, Tensor operand) ──────────────────────────
+
+Tensor& Tensor::pow_(const Tensor& other) { return copy_(pow(other)); }
+Tensor& Tensor::fmod_(const Tensor& other) { return copy_(fmod(other)); }
+Tensor& Tensor::remainder_(const Tensor& other) { return copy_(remainder(other)); }
+Tensor& Tensor::maximum_(const Tensor& other) { return copy_(maximum(other)); }
+Tensor& Tensor::minimum_(const Tensor& other) { return copy_(minimum(other)); }
+Tensor& Tensor::logical_and_(const Tensor& other) { return copy_(logical_and(other)); }
+Tensor& Tensor::logical_or_(const Tensor& other) { return copy_(logical_or(other)); }
+Tensor& Tensor::logical_xor_(const Tensor& other) { return copy_(logical_xor(other)); }
+Tensor& Tensor::bitwise_and_(const Tensor& other) { return copy_(bitwise_and(other)); }
+Tensor& Tensor::bitwise_or_(const Tensor& other) { return copy_(bitwise_or(other)); }
+Tensor& Tensor::bitwise_xor_(const Tensor& other) { return copy_(bitwise_xor(other)); }
+Tensor& Tensor::lshift_(const Tensor& other) { return copy_(lshift(other)); }
+Tensor& Tensor::rshift_(const Tensor& other) { return copy_(rshift(other)); }
+
+// ── §8.6.A binary math (inplace, Scalar operand) ──────────────────────────
+
+Tensor& Tensor::pow_(Scalar other) { return pow_(scalar_to_tensor(other, device())); }
+Tensor& Tensor::fmod_(Scalar other) { return fmod_(scalar_to_tensor(other, device())); }
+Tensor& Tensor::remainder_(Scalar other) { return remainder_(scalar_to_tensor(other, device())); }
+Tensor& Tensor::maximum_(Scalar other) { return maximum_(scalar_to_tensor(other, device())); }
+Tensor& Tensor::minimum_(Scalar other) { return minimum_(scalar_to_tensor(other, device())); }
+
+// ── §8.6.A ternary / clamp ─────────────────────────────────────────────────
+
+Tensor Tensor::where(const Tensor& cond,
+                     const Tensor& a,
+                     const Tensor& b) {
+    return ternary_ew(cond, a, b, kernel::TernaryEWOpCode::Where);
+}
+
+Tensor Tensor::clamp(const std::optional<Scalar>& min,
+                     const std::optional<Scalar>& max) const {
+    Tensor result = clone();
+    if (min.has_value()) result = result.maximum(scalar_to_tensor(*min, device()));
+    if (max.has_value()) result = result.minimum(scalar_to_tensor(*max, device()));
+    return result;
+}
+
+Tensor Tensor::clamp(Scalar min, Scalar max) const {
+    return clamp(std::optional<Scalar>(min), std::optional<Scalar>(max));
+}
+
+Tensor Tensor::clamp_min(Scalar min) const {
+    return clamp(std::optional<Scalar>(min), std::nullopt);
+}
+
+Tensor Tensor::clamp_max(Scalar max) const {
+    return clamp(std::nullopt, std::optional<Scalar>(max));
+}
+
+Tensor& Tensor::clamp_(Scalar min, Scalar max) {
+    maximum_(scalar_to_tensor(min, device()));
+    minimum_(scalar_to_tensor(max, device()));
+    return *this;
+}
+
+Tensor& Tensor::clamp_min_(Scalar min) {
+    return maximum_(scalar_to_tensor(min, device()));
+}
+
+Tensor& Tensor::clamp_max_(Scalar max) {
+    return minimum_(scalar_to_tensor(max, device()));
 }
 
 // ---------------------------------------------------------------------------
