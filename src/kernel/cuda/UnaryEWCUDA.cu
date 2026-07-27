@@ -5,6 +5,13 @@
 // (grid-stride). Mirrors UnaryEWCPU.cpp.
 //
 // Float-only ops reject integral dtypes at runtime, matching CPU semantics.
+//
+// Transcendental functors call the overloaded `::FN(a)` (no `f` suffix). For
+// T=double this selects the double-precision device runtime function
+// (preserving full precision); for T=float/Half/BFloat16 the argument
+// converts to float (Half/BFloat16 have only `operator float()`) and selects
+// the single-precision overload. Routing `double` through `::sqrtf` would
+// silently drop ~9 significant digits.
 
 #include <cuda_runtime.h>
 
@@ -54,23 +61,28 @@ __host__ __device__ inline bool is_float_only_op(UnaryEWOpCode op) noexcept {
 // ── Per-element __device__ functor ─────────────────────────────────────────
 
 // Separate the ~ case so it only compiles for integral types.
-template <typename T, bool Integral = std::is_integral_v<T>>
+template<typename T, bool Integral = std::is_integral_v<T>>
 struct DeviceUnary;
 
-template <typename T>
+template<typename T>
 struct DeviceUnary<T, true> {
     static __device__ T bitwise_not(T a) {
-        using U = std::conditional_t<std::is_same_v<T, bool>, int, T>;
-        return static_cast<T>(~static_cast<U>(a));
+        // PyTorch semantics: `~True == False` (logical NOT) for bool,
+        // bitwise `~` for other integrals.
+        if constexpr (std::is_same_v<T, bool>) {
+            return static_cast<T>(!a);
+        } else {
+            return static_cast<T>(~a);
+        }
     }
 };
 
-template <typename T>
+template<typename T>
 struct DeviceUnary<T, false> {
     static __device__ T bitwise_not(T a) { return a; }  // never called
 };
 
-template <typename T>
+template<typename T>
 __device__ T unary_element(UnaryEWOpCode op, T a) {
     switch (op) {
         case UnaryEWOpCode::Neg:
@@ -78,56 +90,55 @@ __device__ T unary_element(UnaryEWOpCode op, T a) {
         case UnaryEWOpCode::Abs:
             return a < T{} ? -a : a;
         case UnaryEWOpCode::Sqrt:
-            return static_cast<T>(::sqrtf(static_cast<float>(a)));
+            return static_cast<T>(::sqrt(a));
         case UnaryEWOpCode::Rsqrt:
-            return static_cast<T>(T{1} / static_cast<T>(
-                ::sqrtf(static_cast<float>(a))));
+            return static_cast<T>(T{1} / static_cast<T>(::sqrt(a)));
         case UnaryEWOpCode::Exp:
-            return static_cast<T>(::expf(static_cast<float>(a)));
+            return static_cast<T>(::exp(a));
         case UnaryEWOpCode::Expm1:
-            return static_cast<T>(::expm1f(static_cast<float>(a)));
+            return static_cast<T>(::expm1(a));
         case UnaryEWOpCode::Log:
-            return static_cast<T>(::logf(static_cast<float>(a)));
+            return static_cast<T>(::log(a));
         case UnaryEWOpCode::Log2:
-            return static_cast<T>(::log2f(static_cast<float>(a)));
+            return static_cast<T>(::log2(a));
         case UnaryEWOpCode::Log10:
-            return static_cast<T>(::log10f(static_cast<float>(a)));
+            return static_cast<T>(::log10(a));
         case UnaryEWOpCode::Log1p:
-            return static_cast<T>(::log1pf(static_cast<float>(a)));
+            return static_cast<T>(::log1p(a));
         case UnaryEWOpCode::Reciprocal:
             return static_cast<T>(1) / a;
         case UnaryEWOpCode::Sigmoid:
-            return static_cast<T>(1) / (
-                static_cast<T>(1) +
-                static_cast<T>(::expf(-static_cast<float>(a))));
+            return static_cast<T>(
+                static_cast<T>(1) /
+                (static_cast<T>(1) + static_cast<T>(::exp(-a))));
         case UnaryEWOpCode::Frac:
-            return a - static_cast<T>(::floorf(static_cast<float>(a)));
+            return static_cast<T>(a - static_cast<T>(::floor(a)));
         case UnaryEWOpCode::Sin:
-            return static_cast<T>(::sinf(static_cast<float>(a)));
+            return static_cast<T>(::sin(a));
         case UnaryEWOpCode::Cos:
-            return static_cast<T>(::cosf(static_cast<float>(a)));
+            return static_cast<T>(::cos(a));
         case UnaryEWOpCode::Tan:
-            return static_cast<T>(::tanf(static_cast<float>(a)));
+            return static_cast<T>(::tan(a));
         case UnaryEWOpCode::Asin:
-            return static_cast<T>(::asinf(static_cast<float>(a)));
+            return static_cast<T>(::asin(a));
         case UnaryEWOpCode::Acos:
-            return static_cast<T>(::acosf(static_cast<float>(a)));
+            return static_cast<T>(::acos(a));
         case UnaryEWOpCode::Atan:
-            return static_cast<T>(::atanf(static_cast<float>(a)));
+            return static_cast<T>(::atan(a));
         case UnaryEWOpCode::Sinh:
-            return static_cast<T>(::sinhf(static_cast<float>(a)));
+            return static_cast<T>(::sinh(a));
         case UnaryEWOpCode::Cosh:
-            return static_cast<T>(::coshf(static_cast<float>(a)));
+            return static_cast<T>(::cosh(a));
         case UnaryEWOpCode::Tanh:
-            return static_cast<T>(::tanhf(static_cast<float>(a)));
+            return static_cast<T>(::tanh(a));
         case UnaryEWOpCode::Floor:
-            return static_cast<T>(::floorf(static_cast<float>(a)));
+            return static_cast<T>(::floor(a));
         case UnaryEWOpCode::Ceil:
-            return static_cast<T>(::ceilf(static_cast<float>(a)));
+            return static_cast<T>(::ceil(a));
         case UnaryEWOpCode::Round:
-            return static_cast<T>(::roundf(static_cast<float>(a)));
+            return static_cast<T>(::round(a));
         case UnaryEWOpCode::Trunc:
-            return static_cast<T>(::truncf(static_cast<float>(a)));
+            return static_cast<T>(::trunc(a));
         case UnaryEWOpCode::Sign:
             return static_cast<T>((T{} < a) - (a < T{}));
         case UnaryEWOpCode::LogicalNot:

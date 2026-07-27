@@ -26,8 +26,7 @@ class UnaryMathTest : public ::testing::Test {
 protected:
     zt::Tensor f = zt::arange(0.0F, 4.0F, 1.0F, zt::dtype(zt::kFloat));
     // f = [0.0, 1.0, 2.0, 3.0]
-    zt::Tensor neg_f =
-        zt::arange(0.0F, -4.0F, -1.0F, zt::dtype(zt::kFloat));
+    zt::Tensor neg_f = zt::arange(0.0F, -4.0F, -1.0F, zt::dtype(zt::kFloat));
     // neg_f = [0.0, -1.0, -2.0, -3.0]
 };
 
@@ -230,6 +229,20 @@ TEST_F(UnaryMathTest, BitwiseNot) {
     for (int i = 0; i < 3; ++i) EXPECT_EQ(r.data_ptr<int32_t>()[i], -1);
 }
 
+// `~bool` follows PyTorch semantics: logical NOT (`~True == False`). A naive
+// `~static_cast<int>(true) = -2 → bool(true)` would invert nothing.
+TEST_F(UnaryMathTest, BitwiseNotBool) {
+    auto t = zt::full({4}, zt::Scalar(true), zt::dtype(zt::kBool));
+    t.data_ptr<bool>()[2] = false;
+    auto r = t.bitwise_not();
+    ASSERT_EQ(r.scalar_type(), zt::kBool);
+    const auto* p = r.data_ptr<bool>();
+    EXPECT_FALSE(p[0]);
+    EXPECT_FALSE(p[1]);
+    EXPECT_TRUE(p[2]);
+    EXPECT_FALSE(p[3]);
+}
+
 // ── Edge cases ─────────────────────────────────────────────────────────────
 TEST_F(UnaryMathTest, LogZero) {
     auto a = zt::full({1}, zt::Scalar(0.0F), zt::dtype(zt::kFloat));
@@ -273,10 +286,23 @@ TEST_F(UnaryMathTest, DoubleSqrt) {
     EXPECT_DOUBLE_EQ(r.data_ptr<double>()[0], 2.0);
 }
 
+// Double precision must be preserved end-to-end (the old `to_float` path
+// rounded through `float`, losing ~9 digits). sqrt(2) and exp(1) are not
+// exactly representable in float, so EXPECT_DOUBLE_EQ catches the regression.
+TEST_F(UnaryMathTest, DoublePrecision) {
+    auto a = zt::full({1}, zt::Scalar(2.0), zt::dtype(zt::kDouble));
+    EXPECT_DOUBLE_EQ(a.sqrt().data_ptr<double>()[0], std::sqrt(2.0));
+
+    auto b = zt::full({1}, zt::Scalar(1.0), zt::dtype(zt::kDouble));
+    EXPECT_DOUBLE_EQ(b.exp().data_ptr<double>()[0], std::exp(1.0));
+
+    auto c = zt::full({1}, zt::Scalar(2.0), zt::dtype(zt::kDouble));
+    EXPECT_DOUBLE_EQ(c.log().data_ptr<double>()[0], std::log(2.0));
+}
+
 // ── Half dtype smoke ───────────────────────────────────────────────────────
 TEST_F(UnaryMathTest, HalfAbs) {
-    auto a = zt::full({2}, zt::Scalar(zt::Half(-2.0F)),
-                       zt::dtype(zt::kHalf));
+    auto a = zt::full({2}, zt::Scalar(zt::Half(-2.0F)), zt::dtype(zt::kHalf));
     auto r = a.abs();
     EXPECT_FLOAT_EQ(static_cast<float>(r.data_ptr<zt::Half>()[0]), 2.0F);
 }

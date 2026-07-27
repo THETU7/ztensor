@@ -813,6 +813,21 @@ TEST(CudaUnary, LogicalNot) {
     for (int i = 0; i < 4; ++i) EXPECT_FALSE(r.data_ptr<bool>()[i]);
 }
 
+// PyTorch semantics: ~True == False on the device too.
+TEST(CudaUnary, BitwiseNotBool) {
+    auto host = zt::full({4}, zt::Scalar(true), zt::dtype(zt::kBool));
+    host.data_ptr<bool>()[2] = false;
+    auto r = host.cuda().bitwise_not().cpu();
+    EXPECT_FALSE(r.data_ptr<bool>()[0]);
+    EXPECT_TRUE(r.data_ptr<bool>()[2]);
+}
+
+// Double precision must survive the device path (no float round-trip).
+TEST(CudaUnary, DoublePrecision) {
+    auto a = zt::full({1}, zt::Scalar(2.0), zt::dtype(zt::kDouble)).cuda();
+    EXPECT_DOUBLE_EQ(a.sqrt().cpu().data_ptr<double>()[0], std::sqrt(2.0));
+}
+
 // ===========================================================================
 // CUDA ternary / where (§8.6.A)
 // ===========================================================================
@@ -822,8 +837,7 @@ TEST(CudaTernary, Where) {
     auto a_val = zt::full({4}, zt::Scalar(7.0F), zt::dtype(zt::kFloat)).cuda();
     auto b_val = zt::full({4}, zt::Scalar(8.0F), zt::dtype(zt::kFloat)).cuda();
     auto r = zt::Tensor::where(cond, a_val, b_val).cpu();
-    for (int i = 0; i < 4; ++i)
-        EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 7.0F);
+    for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 7.0F);
 }
 
 TEST(CudaTernary, WhereBroadcast) {
@@ -836,14 +850,14 @@ TEST(CudaTernary, WhereBroadcast) {
 
 // ── §8.6.B: extended reductions on CUDA ──────────────────────────────────
 TEST(CudaReduction, Prod) {
-    auto a = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat)).cuda();  // [1,2,3]
+    auto a =
+        zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat)).cuda();  // [1,2,3]
     EXPECT_FLOAT_EQ(a.prod().cpu().item<float>(), 6.0f);
 }
 
 TEST(CudaReduction, ArgMinMax) {
-    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat))
-                 .reshape({2, 3})
-                 .cuda();
+    auto a =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3}).cuda();
     auto argmin0 = a.argmin(0).cpu();
     const auto* amin = argmin0.data_ptr<int64_t>();
     EXPECT_EQ(amin[0], 0);
@@ -887,9 +901,8 @@ TEST(CudaScan, CumSum) {
 }
 
 TEST(CudaScan, CumSum2D) {
-    auto m = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat))
-                 .reshape({2, 3})
-                 .cuda();
+    auto m =
+        zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3}).cuda();
     auto s0 = m.cumsum(0).cpu();
     const auto* p0 = s0.data_ptr<float>();
     EXPECT_FLOAT_EQ(p0[3], 3.0f);

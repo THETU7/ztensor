@@ -22,8 +22,10 @@
 #include "ztensor/zt/utility/Log.h"
 
 #include "core/AdvancedIndexing.h"
+#include "core/Dispatch.h"
 #include "core/MemoryManager.h"
 #include "core/ShapeUtil.h"
+#include "kernel/ArgReduce.h"
 #include "kernel/BinaryEW.h"
 #include "kernel/Copy.h"
 #include "kernel/Fill.h"
@@ -31,7 +33,6 @@
 #include "kernel/MatMul.h"
 #include "kernel/NonZero.h"
 #include "kernel/Rand.h"
-#include "kernel/ArgReduce.h"
 #include "kernel/Reduction.h"
 #include "kernel/Scan.h"
 #include "kernel/TernaryEW.h"
@@ -1062,16 +1063,14 @@ Tensor ternary_ew(const Tensor& cond,
     ZT_CHECK(cond.scalar_type() == ScalarType::Bool,
              "ternary op: cond must be Bool, got {}",
              toString(cond.scalar_type()));
-    const ScalarType out_dtype =
-        promoteTypes(a.scalar_type(), b.scalar_type());
+    const ScalarType out_dtype = promoteTypes(a.scalar_type(), b.scalar_type());
     const Tensor pa = a.to(out_dtype);
     const Tensor pb = b.to(out_dtype);
     // Broadcast all three together.
     const Tensor::ShapeVector shape_ab = broadcast_shape(pa, pb);
     // Full 3-way broadcast: broadcast cond against shape_ab.
     const auto v_cond = core::BroadcastedShape(
-        cond.sizes(),
-        IntArrayRef(shape_ab.data(), shape_ab.size()));
+        cond.sizes(), IntArrayRef(shape_ab.data(), shape_ab.size()));
     const Tensor::ShapeVector shape(v_cond.begin(), v_cond.end());
     // Convert to IntArrayRef for expand().
     const IntArrayRef shape_ref(shape.data(), shape.size());
@@ -1086,139 +1085,335 @@ Tensor ternary_ew(const Tensor& cond,
 
 // ── §8.6.A unary math (out-of-place) ───────────────────────────────────────
 
-Tensor Tensor::abs() const { return unary_ew(*this, kernel::UnaryEWOpCode::Abs); }
-Tensor Tensor::sqrt() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sqrt); }
-Tensor Tensor::rsqrt() const { return unary_ew(*this, kernel::UnaryEWOpCode::Rsqrt); }
-Tensor Tensor::exp() const { return unary_ew(*this, kernel::UnaryEWOpCode::Exp); }
-Tensor Tensor::expm1() const { return unary_ew(*this, kernel::UnaryEWOpCode::Expm1); }
-Tensor Tensor::log() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log); }
-Tensor Tensor::log2() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log2); }
-Tensor Tensor::log10() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log10); }
-Tensor Tensor::log1p() const { return unary_ew(*this, kernel::UnaryEWOpCode::Log1p); }
-Tensor Tensor::sin() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sin); }
-Tensor Tensor::cos() const { return unary_ew(*this, kernel::UnaryEWOpCode::Cos); }
-Tensor Tensor::tan() const { return unary_ew(*this, kernel::UnaryEWOpCode::Tan); }
-Tensor Tensor::sinh() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sinh); }
-Tensor Tensor::cosh() const { return unary_ew(*this, kernel::UnaryEWOpCode::Cosh); }
-Tensor Tensor::tanh() const { return unary_ew(*this, kernel::UnaryEWOpCode::Tanh); }
-Tensor Tensor::asin() const { return unary_ew(*this, kernel::UnaryEWOpCode::Asin); }
-Tensor Tensor::acos() const { return unary_ew(*this, kernel::UnaryEWOpCode::Acos); }
-Tensor Tensor::atan() const { return unary_ew(*this, kernel::UnaryEWOpCode::Atan); }
-Tensor Tensor::sigmoid() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sigmoid); }
-Tensor Tensor::reciprocal() const { return unary_ew(*this, kernel::UnaryEWOpCode::Reciprocal); }
-Tensor Tensor::frac() const { return unary_ew(*this, kernel::UnaryEWOpCode::Frac); }
-Tensor Tensor::floor() const { return unary_ew(*this, kernel::UnaryEWOpCode::Floor); }
-Tensor Tensor::ceil() const { return unary_ew(*this, kernel::UnaryEWOpCode::Ceil); }
-Tensor Tensor::round() const { return unary_ew(*this, kernel::UnaryEWOpCode::Round); }
-Tensor Tensor::trunc() const { return unary_ew(*this, kernel::UnaryEWOpCode::Trunc); }
-Tensor Tensor::sign() const { return unary_ew(*this, kernel::UnaryEWOpCode::Sign); }
-Tensor Tensor::logical_not() const { return unary_ew(*this, kernel::UnaryEWOpCode::LogicalNot); }
-Tensor Tensor::bitwise_not() const { return unary_ew(*this, kernel::UnaryEWOpCode::BitwiseNot); }
+Tensor Tensor::abs() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Abs);
+}
+Tensor Tensor::sqrt() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Sqrt);
+}
+Tensor Tensor::rsqrt() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Rsqrt);
+}
+Tensor Tensor::exp() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Exp);
+}
+Tensor Tensor::expm1() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Expm1);
+}
+Tensor Tensor::log() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Log);
+}
+Tensor Tensor::log2() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Log2);
+}
+Tensor Tensor::log10() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Log10);
+}
+Tensor Tensor::log1p() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Log1p);
+}
+Tensor Tensor::sin() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Sin);
+}
+Tensor Tensor::cos() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Cos);
+}
+Tensor Tensor::tan() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Tan);
+}
+Tensor Tensor::sinh() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Sinh);
+}
+Tensor Tensor::cosh() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Cosh);
+}
+Tensor Tensor::tanh() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Tanh);
+}
+Tensor Tensor::asin() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Asin);
+}
+Tensor Tensor::acos() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Acos);
+}
+Tensor Tensor::atan() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Atan);
+}
+Tensor Tensor::sigmoid() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Sigmoid);
+}
+Tensor Tensor::reciprocal() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Reciprocal);
+}
+Tensor Tensor::frac() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Frac);
+}
+Tensor Tensor::floor() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Floor);
+}
+Tensor Tensor::ceil() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Ceil);
+}
+Tensor Tensor::round() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Round);
+}
+Tensor Tensor::trunc() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Trunc);
+}
+Tensor Tensor::sign() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::Sign);
+}
+Tensor Tensor::logical_not() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::LogicalNot);
+}
+Tensor Tensor::bitwise_not() const {
+    return unary_ew(*this, kernel::UnaryEWOpCode::BitwiseNot);
+}
 
 // ── §8.6.A unary math (inplace) ────────────────────────────────────────────
 
-Tensor& Tensor::abs_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Abs)); }
-Tensor& Tensor::sqrt_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sqrt)); }
-Tensor& Tensor::rsqrt_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Rsqrt)); }
-Tensor& Tensor::exp_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Exp)); }
-Tensor& Tensor::expm1_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Expm1)); }
-Tensor& Tensor::log_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log)); }
-Tensor& Tensor::log2_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log2)); }
-Tensor& Tensor::log10_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log10)); }
-Tensor& Tensor::log1p_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log1p)); }
-Tensor& Tensor::sin_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sin)); }
-Tensor& Tensor::cos_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Cos)); }
-Tensor& Tensor::tan_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Tan)); }
-Tensor& Tensor::sinh_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sinh)); }
-Tensor& Tensor::cosh_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Cosh)); }
-Tensor& Tensor::tanh_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Tanh)); }
-Tensor& Tensor::asin_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Asin)); }
-Tensor& Tensor::acos_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Acos)); }
-Tensor& Tensor::atan_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Atan)); }
-Tensor& Tensor::sigmoid_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sigmoid)); }
-Tensor& Tensor::reciprocal_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Reciprocal)); }
-Tensor& Tensor::frac_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Frac)); }
-Tensor& Tensor::floor_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Floor)); }
-Tensor& Tensor::ceil_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Ceil)); }
-Tensor& Tensor::round_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Round)); }
-Tensor& Tensor::trunc_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Trunc)); }
-Tensor& Tensor::sign_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sign)); }
-Tensor& Tensor::logical_not_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::LogicalNot)); }
-Tensor& Tensor::bitwise_not_() { return copy_(unary_ew(*this, kernel::UnaryEWOpCode::BitwiseNot)); }
+Tensor& Tensor::abs_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Abs));
+}
+Tensor& Tensor::sqrt_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sqrt));
+}
+Tensor& Tensor::rsqrt_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Rsqrt));
+}
+Tensor& Tensor::exp_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Exp));
+}
+Tensor& Tensor::expm1_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Expm1));
+}
+Tensor& Tensor::log_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log));
+}
+Tensor& Tensor::log2_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log2));
+}
+Tensor& Tensor::log10_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log10));
+}
+Tensor& Tensor::log1p_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Log1p));
+}
+Tensor& Tensor::sin_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sin));
+}
+Tensor& Tensor::cos_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Cos));
+}
+Tensor& Tensor::tan_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Tan));
+}
+Tensor& Tensor::sinh_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sinh));
+}
+Tensor& Tensor::cosh_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Cosh));
+}
+Tensor& Tensor::tanh_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Tanh));
+}
+Tensor& Tensor::asin_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Asin));
+}
+Tensor& Tensor::acos_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Acos));
+}
+Tensor& Tensor::atan_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Atan));
+}
+Tensor& Tensor::sigmoid_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sigmoid));
+}
+Tensor& Tensor::reciprocal_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Reciprocal));
+}
+Tensor& Tensor::frac_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Frac));
+}
+Tensor& Tensor::floor_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Floor));
+}
+Tensor& Tensor::ceil_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Ceil));
+}
+Tensor& Tensor::round_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Round));
+}
+Tensor& Tensor::trunc_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Trunc));
+}
+Tensor& Tensor::sign_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::Sign));
+}
+Tensor& Tensor::logical_not_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::LogicalNot));
+}
+Tensor& Tensor::bitwise_not_() {
+    return copy_(unary_ew(*this, kernel::UnaryEWOpCode::BitwiseNot));
+}
 
 // ── §8.6.A binary math (out-of-place, Tensor operand) ──────────────────────
 
-Tensor Tensor::pow(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Pow); }
-Tensor Tensor::fmod(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Fmod); }
-Tensor Tensor::remainder(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Remainder); }
-Tensor Tensor::maximum(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Maximum); }
-Tensor Tensor::minimum(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Minimum); }
-Tensor Tensor::atan2(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Atan2); }
-Tensor Tensor::hypot(const Tensor& other) const { return binary_arith(*this, other, kernel::BinaryEWOpCode::Hypot); }
-Tensor Tensor::logical_and(const Tensor& other) const { return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalAnd); }
-Tensor Tensor::logical_or(const Tensor& other) const { return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalOr); }
-Tensor Tensor::logical_xor(const Tensor& other) const { return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalXor); }
-Tensor Tensor::bitwise_and(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseAnd); }
-Tensor Tensor::bitwise_or(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseOr); }
-Tensor Tensor::bitwise_xor(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseXor); }
-Tensor Tensor::lshift(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::Lshift); }
-Tensor Tensor::rshift(const Tensor& other) const { return binary_bitwise(*this, other, kernel::BinaryEWOpCode::Rshift); }
+Tensor Tensor::pow(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Pow);
+}
+Tensor Tensor::fmod(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Fmod);
+}
+Tensor Tensor::remainder(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Remainder);
+}
+Tensor Tensor::maximum(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Maximum);
+}
+Tensor Tensor::minimum(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Minimum);
+}
+Tensor Tensor::atan2(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Atan2);
+}
+Tensor Tensor::hypot(const Tensor& other) const {
+    return binary_arith(*this, other, kernel::BinaryEWOpCode::Hypot);
+}
+Tensor Tensor::logical_and(const Tensor& other) const {
+    return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalAnd);
+}
+Tensor Tensor::logical_or(const Tensor& other) const {
+    return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalOr);
+}
+Tensor Tensor::logical_xor(const Tensor& other) const {
+    return binary_logical(*this, other, kernel::BinaryEWOpCode::LogicalXor);
+}
+Tensor Tensor::bitwise_and(const Tensor& other) const {
+    return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseAnd);
+}
+Tensor Tensor::bitwise_or(const Tensor& other) const {
+    return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseOr);
+}
+Tensor Tensor::bitwise_xor(const Tensor& other) const {
+    return binary_bitwise(*this, other, kernel::BinaryEWOpCode::BitwiseXor);
+}
+Tensor Tensor::lshift(const Tensor& other) const {
+    return binary_bitwise(*this, other, kernel::BinaryEWOpCode::Lshift);
+}
+Tensor Tensor::rshift(const Tensor& other) const {
+    return binary_bitwise(*this, other, kernel::BinaryEWOpCode::Rshift);
+}
 
 // ── §8.6.A binary math (out-of-place, Scalar operand) ─────────────────────
 
-Tensor Tensor::pow(Scalar other) const { return pow(scalar_to_tensor(other, device())); }
-Tensor Tensor::fmod(Scalar other) const { return fmod(scalar_to_tensor(other, device())); }
-Tensor Tensor::remainder(Scalar other) const { return remainder(scalar_to_tensor(other, device())); }
-Tensor Tensor::maximum(Scalar other) const { return maximum(scalar_to_tensor(other, device())); }
-Tensor Tensor::minimum(Scalar other) const { return minimum(scalar_to_tensor(other, device())); }
-Tensor Tensor::atan2(Scalar other) const { return atan2(scalar_to_tensor(other, device())); }
-Tensor Tensor::hypot(Scalar other) const { return hypot(scalar_to_tensor(other, device())); }
-Tensor Tensor::logical_and(Scalar other) const { return logical_and(scalar_to_tensor(other, device())); }
-Tensor Tensor::logical_or(Scalar other) const { return logical_or(scalar_to_tensor(other, device())); }
-Tensor Tensor::logical_xor(Scalar other) const { return logical_xor(scalar_to_tensor(other, device())); }
-Tensor Tensor::bitwise_and(Scalar other) const { return bitwise_and(scalar_to_tensor(other, device())); }
-Tensor Tensor::bitwise_or(Scalar other) const { return bitwise_or(scalar_to_tensor(other, device())); }
-Tensor Tensor::bitwise_xor(Scalar other) const { return bitwise_xor(scalar_to_tensor(other, device())); }
-Tensor Tensor::lshift(Scalar other) const { return lshift(scalar_to_tensor(other, device())); }
-Tensor Tensor::rshift(Scalar other) const { return rshift(scalar_to_tensor(other, device())); }
+Tensor Tensor::pow(Scalar other) const {
+    return pow(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::fmod(Scalar other) const {
+    return fmod(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::remainder(Scalar other) const {
+    return remainder(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::maximum(Scalar other) const {
+    return maximum(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::minimum(Scalar other) const {
+    return minimum(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::atan2(Scalar other) const {
+    return atan2(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::hypot(Scalar other) const {
+    return hypot(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::logical_and(Scalar other) const {
+    return logical_and(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::logical_or(Scalar other) const {
+    return logical_or(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::logical_xor(Scalar other) const {
+    return logical_xor(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::bitwise_and(Scalar other) const {
+    return bitwise_and(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::bitwise_or(Scalar other) const {
+    return bitwise_or(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::bitwise_xor(Scalar other) const {
+    return bitwise_xor(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::lshift(Scalar other) const {
+    return lshift(scalar_to_tensor(other, device()));
+}
+Tensor Tensor::rshift(Scalar other) const {
+    return rshift(scalar_to_tensor(other, device()));
+}
 
 // ── §8.6.A binary math (inplace, Tensor operand) ──────────────────────────
 
 Tensor& Tensor::pow_(const Tensor& other) { return copy_(pow(other)); }
 Tensor& Tensor::fmod_(const Tensor& other) { return copy_(fmod(other)); }
-Tensor& Tensor::remainder_(const Tensor& other) { return copy_(remainder(other)); }
+Tensor& Tensor::remainder_(const Tensor& other) {
+    return copy_(remainder(other));
+}
 Tensor& Tensor::maximum_(const Tensor& other) { return copy_(maximum(other)); }
 Tensor& Tensor::minimum_(const Tensor& other) { return copy_(minimum(other)); }
-Tensor& Tensor::logical_and_(const Tensor& other) { return copy_(logical_and(other)); }
-Tensor& Tensor::logical_or_(const Tensor& other) { return copy_(logical_or(other)); }
-Tensor& Tensor::logical_xor_(const Tensor& other) { return copy_(logical_xor(other)); }
-Tensor& Tensor::bitwise_and_(const Tensor& other) { return copy_(bitwise_and(other)); }
-Tensor& Tensor::bitwise_or_(const Tensor& other) { return copy_(bitwise_or(other)); }
-Tensor& Tensor::bitwise_xor_(const Tensor& other) { return copy_(bitwise_xor(other)); }
+Tensor& Tensor::logical_and_(const Tensor& other) {
+    return copy_(logical_and(other));
+}
+Tensor& Tensor::logical_or_(const Tensor& other) {
+    return copy_(logical_or(other));
+}
+Tensor& Tensor::logical_xor_(const Tensor& other) {
+    return copy_(logical_xor(other));
+}
+Tensor& Tensor::bitwise_and_(const Tensor& other) {
+    return copy_(bitwise_and(other));
+}
+Tensor& Tensor::bitwise_or_(const Tensor& other) {
+    return copy_(bitwise_or(other));
+}
+Tensor& Tensor::bitwise_xor_(const Tensor& other) {
+    return copy_(bitwise_xor(other));
+}
 Tensor& Tensor::lshift_(const Tensor& other) { return copy_(lshift(other)); }
 Tensor& Tensor::rshift_(const Tensor& other) { return copy_(rshift(other)); }
 
 // ── §8.6.A binary math (inplace, Scalar operand) ──────────────────────────
 
-Tensor& Tensor::pow_(Scalar other) { return pow_(scalar_to_tensor(other, device())); }
-Tensor& Tensor::fmod_(Scalar other) { return fmod_(scalar_to_tensor(other, device())); }
-Tensor& Tensor::remainder_(Scalar other) { return remainder_(scalar_to_tensor(other, device())); }
-Tensor& Tensor::maximum_(Scalar other) { return maximum_(scalar_to_tensor(other, device())); }
-Tensor& Tensor::minimum_(Scalar other) { return minimum_(scalar_to_tensor(other, device())); }
+Tensor& Tensor::pow_(Scalar other) {
+    return pow_(scalar_to_tensor(other, device()));
+}
+Tensor& Tensor::fmod_(Scalar other) {
+    return fmod_(scalar_to_tensor(other, device()));
+}
+Tensor& Tensor::remainder_(Scalar other) {
+    return remainder_(scalar_to_tensor(other, device()));
+}
+Tensor& Tensor::maximum_(Scalar other) {
+    return maximum_(scalar_to_tensor(other, device()));
+}
+Tensor& Tensor::minimum_(Scalar other) {
+    return minimum_(scalar_to_tensor(other, device()));
+}
 
 // ── §8.6.A ternary / clamp ─────────────────────────────────────────────────
 
-Tensor Tensor::where(const Tensor& cond,
-                     const Tensor& a,
-                     const Tensor& b) {
+Tensor Tensor::where(const Tensor& cond, const Tensor& a, const Tensor& b) {
     return ternary_ew(cond, a, b, kernel::TernaryEWOpCode::Where);
 }
 
 Tensor Tensor::clamp(const std::optional<Scalar>& min,
                      const std::optional<Scalar>& max) const {
     Tensor result = clone();
-    if (min.has_value()) result = result.maximum(scalar_to_tensor(*min, device()));
-    if (max.has_value()) result = result.minimum(scalar_to_tensor(*max, device()));
+    if (min.has_value())
+        result = result.maximum(scalar_to_tensor(*min, device()));
+    if (max.has_value())
+        result = result.minimum(scalar_to_tensor(*max, device()));
     return result;
 }
 
@@ -1337,7 +1532,9 @@ Tensor do_arg_reduction(const Tensor& self,
     } else {
         kernel::ArgReduce(self, dst, IntArrayRef(rdims), op);
     }
-    if (keepdim) { return dst; }
+    if (keepdim) {
+        return dst;
+    }
     const std::vector<int64_t> flat_vec =
         core::ReductionShape(self.sizes(), IntArrayRef(rdims), false);
     return dst.reshape(flat_vec);
@@ -1345,15 +1542,19 @@ Tensor do_arg_reduction(const Tensor& self,
 }  // namespace
 
 Tensor Tensor::argmin() const {
-    return do_arg_reduction(
-        *this, IntArrayRef(all_dims(dim())), false, kernel::ArgReduceOp::ArgMin);
+    return do_arg_reduction(*this,
+                            IntArrayRef(all_dims(dim())),
+                            false,
+                            kernel::ArgReduceOp::ArgMin);
 }
 Tensor Tensor::argmin(IntArrayRef dims, bool keepdim) const {
     return do_arg_reduction(*this, dims, keepdim, kernel::ArgReduceOp::ArgMin);
 }
 Tensor Tensor::argmax() const {
-    return do_arg_reduction(
-        *this, IntArrayRef(all_dims(dim())), false, kernel::ArgReduceOp::ArgMax);
+    return do_arg_reduction(*this,
+                            IntArrayRef(all_dims(dim())),
+                            false,
+                            kernel::ArgReduceOp::ArgMax);
 }
 Tensor Tensor::argmax(IntArrayRef dims, bool keepdim) const {
     return do_arg_reduction(*this, dims, keepdim, kernel::ArgReduceOp::ArgMax);
@@ -1373,8 +1574,11 @@ Tensor Tensor::nanmin() const {
 }
 Tensor Tensor::nanmin(IntArrayRef dims, bool keepdim) const {
     if (isFloatingType(scalar_type())) {
-        return do_reduction(
-            *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::NanMin);
+        return do_reduction(*this,
+                            dims,
+                            keepdim,
+                            scalar_type(),
+                            kernel::ReductionOpCode::NanMin);
     }
     return min(dims, keepdim);
 }
@@ -1390,8 +1594,11 @@ Tensor Tensor::nanmax() const {
 }
 Tensor Tensor::nanmax(IntArrayRef dims, bool keepdim) const {
     if (isFloatingType(scalar_type())) {
-        return do_reduction(
-            *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::NanMax);
+        return do_reduction(*this,
+                            dims,
+                            keepdim,
+                            scalar_type(),
+                            kernel::ReductionOpCode::NanMax);
     }
     return max(dims, keepdim);
 }
@@ -1446,9 +1653,13 @@ Tensor Tensor::var(IntArrayRef dims, bool keepdim, bool unbiased) const {
     const int64_t ndim = src.dim();
     const std::vector<int64_t> rdims = resolve_reduction_dims(dims, ndim);
     int64_t n = 1;
-    for (int64_t d : rdims) { n *= src.size(d); }
+    for (int64_t d : rdims) {
+        n *= src.size(d);
+    }
     int64_t divisor = unbiased ? (n > 1 ? n - 1 : 1) : n;
-    if (divisor <= 0) { divisor = 1; }
+    if (divisor <= 0) {
+        divisor = 1;
+    }
     double inv = 1.0 / static_cast<double>(divisor);
     Tensor sum_sq = sq.sum(dims, /*keepdim=*/true);
     // Use the same dtype as the source for the scalar to avoid promotion.
@@ -1472,9 +1683,7 @@ Tensor Tensor::var(bool unbiased) const {
 Tensor Tensor::std(IntArrayRef dims, bool keepdim, bool unbiased) const {
     return var(dims, keepdim, unbiased).sqrt();
 }
-Tensor Tensor::std(bool unbiased) const {
-    return var(unbiased).sqrt();
-}
+Tensor Tensor::std(bool unbiased) const { return var(unbiased).sqrt(); }
 
 Tensor Tensor::norm(const Scalar& p, IntArrayRef dims, bool keepdim) const {
     ScalarType dt =
@@ -1503,172 +1712,124 @@ Tensor Tensor::norm(const Scalar& p) const {
 
 // ── §8.6.B scan methods ──────────────────────────────────────────────────────
 
+namespace {
+
+// Inclusive argmax/argmin scan along `dim` of a *contiguous* CPU tensor.
+// Returns the int64 index tensor tracking the position of the running
+// extreme value; tie-breaking keeps the earliest (smallest) index.
+//
+// Pre: `src` is row-major contiguous, so flat element indices are safe to
+// walk via decoded (row, j) coordinates. Typed comparison (no memcmp) so
+// +0.0 / -0.0 compare equal and NaN behaviour is the C++ default.
+template<typename T>
+Tensor cum_extreme_indices_cpu(const Tensor& src, int64_t dim, bool is_max) {
+    const int64_t ndim = src.dim();
+    const int64_t scan_len = src.size(dim);
+    const int64_t num_rows = src.numel() / scan_len;
+    // `src` is contiguous → strides are the standard row-major ones, so we
+    // can decode a flat offset from (row, j) directly.
+    const int64_t scan_stride = src.stride(dim);
+    std::vector<int64_t> ns_strides;
+    std::vector<int64_t> ns_sizes;
+    for (int64_t d = 0; d < ndim; ++d) {
+        if (d != dim) {
+            ns_strides.push_back(src.stride(d));
+            ns_sizes.push_back(src.size(d));
+        }
+    }
+    const int64_t ns_ndim = static_cast<int64_t>(ns_sizes.size());
+
+    Tensor indices = zt::empty_like(src, zt::dtype(ScalarType::Long));
+    auto* idx_ptr = indices.data_ptr<int64_t>();
+    const auto* sptr = src.data_ptr<T>();
+
+#pragma omp parallel for
+    for (int64_t row = 0; row < num_rows; ++row) {
+        int64_t base = 0;
+        int64_t r = row;
+        for (int64_t d = ns_ndim - 1; d >= 0; --d) {
+            const auto sz = ns_sizes[static_cast<std::size_t>(d)];
+            base += (r % sz) * ns_strides[static_cast<std::size_t>(d)];
+            r /= sz;
+        }
+        int64_t best_idx = 0;
+        idx_ptr[base] = 0;
+        for (int64_t j = 1; j < scan_len; ++j) {
+            const int64_t off = base + (j * scan_stride);
+            const int64_t best_off = base + (best_idx * scan_stride);
+            const T cur = sptr[off];
+            const T best = sptr[best_off];
+            const bool better = is_max ? (cur > best) : (cur < best);
+            if (better) {
+                best_idx = j;
+            }
+            idx_ptr[off] = best_idx;
+        }
+    }
+    return indices;
+}
+
+// Dispatch cum_extreme_indices_cpu on `src.scalar_type()` (Bool included so
+// cummax/cummin on a Bool tensor works — comparison is well-defined).
+Tensor cum_extreme_indices(const Tensor& src, int64_t dim, bool is_max) {
+    return ZT_DISPATCH_SCALARTYPE_TO_TEMPLATE_WITH_BOOL(src.scalar_type(), [&] {
+        return cum_extreme_indices_cpu<scalar_t>(src, dim, is_max);
+    });
+}
+
+}  // namespace
+
 Tensor Tensor::cumsum(int64_t dim) const {
-    const int64_t ndim = this->dim();
-    const int64_t wdim = wrap_dim(dim, ndim);
-    Tensor dst = empty_like(*this);
-    kernel::Scan(*this, dst, wdim, kernel::ScanOpCode::CumSum);
+    // Normalize to contiguous: ScanCPU/CUDA index `dst` (allocated by
+    // empty_like, hence contiguous) using `src.stride(...)`, so a
+    // non-contiguous `*this` (e.g. a transpose) would otherwise corrupt the
+    // scan. `.contiguous()` is a zero-cost nop when already contiguous.
+    Tensor src = this->contiguous();
+    const int64_t wdim = wrap_dim(dim, src.dim());
+    Tensor dst = empty_like(src);
+    kernel::Scan(src, dst, wdim, kernel::ScanOpCode::CumSum);
     return dst;
 }
 Tensor Tensor::cumprod(int64_t dim) const {
-    const int64_t ndim = this->dim();
-    const int64_t wdim = wrap_dim(dim, ndim);
-    Tensor dst = empty_like(*this);
-    kernel::Scan(*this, dst, wdim, kernel::ScanOpCode::CumProd);
+    Tensor src = this->contiguous();
+    const int64_t wdim = wrap_dim(dim, src.dim());
+    Tensor dst = empty_like(src);
+    kernel::Scan(src, dst, wdim, kernel::ScanOpCode::CumProd);
     return dst;
 }
 std::pair<Tensor, Tensor> Tensor::cummax(int64_t dim) const {
-    const int64_t ndim = this->dim();
-    const int64_t wdim = wrap_dim(dim, ndim);
-    Tensor values = empty_like(*this);
-    kernel::Scan(*this, values, wdim, kernel::ScanOpCode::CumMax);
-    // Build indices via a simple scan: compare src == values to find the
-    // first occurrence of each max.  We create a position tensor along dim
-    // and select the position where the maximum first equals the value.
-    // Compute: indices = (src == values) gives mask.  The argmax of mask
-    // along dim gives the first True position, but since cummax is
-    // non-decreasing, each row's "current max position" is just the latest
-    // position where a new max first appeared.
-    // Simple but slow: use a parallel scan to track the running argmax.
-    // We use the ScanCPU pattern but with an index-tracking scan.
-    Tensor indices = zt::empty_like(values, zt::dtype(ScalarType::Long));
-    // For now, compute indices by running a simplified scan on CPU.
-    // This works for both CPU and CUDA tensors by staging to CPU.
-    if (this->is_cpu()) {
-        // Dispatch on dtype for the index computation.
-        const ScalarType dt = scalar_type();
-        const int64_t scan_len = size(wdim);
-        const int64_t num_rows = numel() / scan_len;
-        const int64_t scan_stride = stride(wdim);
-        // Build non-scan strides and sizes.
-        std::vector<int64_t> ns_strides;
-        std::vector<int64_t> ns_sizes;
-        for (int64_t d = 0; d < ndim; ++d) {
-            if (d != wdim) {
-                ns_strides.push_back(stride(d));
-                ns_sizes.push_back(size(d));
-            }
-        }
-        const int64_t ns_ndim = static_cast<int64_t>(ns_sizes.size());
-        auto* idx_ptr = indices.data_ptr<int64_t>();
-        const auto* src_ptr_generic = data_ptr();
-        const int64_t elem_sz = static_cast<int64_t>(element_size());
-        // Byte-level compare for equality: we treat the data as raw bytes
-        // and do the scan at the appropriate element level.
-        // Dispatch on element size to avoid template complexity.
-        // This is correctness-first: we iterate O(num_rows * scan_len).
-#pragma omp parallel for
-        for (int64_t row = 0; row < num_rows; ++row) {
-            int64_t base = 0;
-            int64_t r = row;
-            for (int64_t d = ns_ndim - 1; d >= 0; --d) {
-                const auto sz = ns_sizes[static_cast<std::size_t>(d)];
-                base += (r % sz) * ns_strides[static_cast<std::size_t>(d)];
-                r /= sz;
-            }
-            int64_t best_idx = 0;
-            idx_ptr[base] = 0;
-            // Compare values element-wise using memcmp for generality.
-            for (int64_t j = 1; j < scan_len; ++j) {
-                const int64_t off = base + (j * scan_stride);
-                const int64_t best_off = base + (best_idx * scan_stride);
-                // Compare src[off] with src[best_off]: if src[off] >
-                // src[best_off], update best_idx.
-                bool greater = false;
-                if (dt == ScalarType::Float) {
-                    greater = static_cast<const float*>(src_ptr_generic)[off] >
-                              static_cast<const float*>(src_ptr_generic)[best_off];
-                } else if (dt == ScalarType::Double) {
-                    greater = static_cast<const double*>(src_ptr_generic)[off] >
-                              static_cast<const double*>(src_ptr_generic)[best_off];
-                } else if (dt == ScalarType::Int) {
-                    greater = static_cast<const std::int32_t*>(src_ptr_generic)[off] >
-                              static_cast<const std::int32_t*>(src_ptr_generic)[best_off];
-                } else if (dt == ScalarType::Long) {
-                    greater = static_cast<const std::int64_t*>(src_ptr_generic)[off] >
-                              static_cast<const std::int64_t*>(src_ptr_generic)[best_off];
-                } else {
-                    // Fallback: use values tensor comparison
-                    greater = std::memcmp(
-                        static_cast<const char*>(src_ptr_generic) + off * elem_sz,
-                        static_cast<const char*>(src_ptr_generic) + best_off * elem_sz,
-                        static_cast<std::size_t>(elem_sz)) > 0;
-                }
-                if (greater) { best_idx = j; }
-                idx_ptr[off] = best_idx;
-            }
-        }
+    Tensor src = this->contiguous();
+    const int64_t wdim = wrap_dim(dim, src.dim());
+    Tensor values = empty_like(src);
+    kernel::Scan(src, values, wdim, kernel::ScanOpCode::CumMax);
+    Tensor indices;
+    if (src.is_cpu()) {
+        // Typed comparison (no memcmp): correct for ±0.0 and follows C++ NaN
+        // ordering. Indices share the scan loop's strides, which now match
+        // the contiguous `values`/`src`.
+        indices = cum_extreme_indices(src, wdim, /*is_max=*/true);
     } else {
-        // CUDA tensor: copy to CPU, compute indices, copy back.
-        Tensor src_cpu = this->cpu();
+        // CUDA path: stage through CPU (matches the existing CUDA Scan
+        // strategy — native CUB impl is a tracked TODO).
+        Tensor src_cpu = src.cpu();
         auto [val_cpu, idx_cpu] = src_cpu.cummax(wdim);
+        indices = zt::empty_like(values, zt::dtype(ScalarType::Long));
         indices.copy_(idx_cpu);
     }
     return {values, indices};
 }
 std::pair<Tensor, Tensor> Tensor::cummin(int64_t dim) const {
-    const int64_t ndim = this->dim();
-    const int64_t wdim = wrap_dim(dim, ndim);
-    Tensor values = empty_like(*this);
-    kernel::Scan(*this, values, wdim, kernel::ScanOpCode::CumMin);
-    Tensor indices = zt::empty_like(values, zt::dtype(ScalarType::Long));
-    if (this->is_cpu()) {
-        const ScalarType dt = scalar_type();
-        const int64_t scan_len = size(wdim);
-        const int64_t num_rows = numel() / scan_len;
-        const int64_t scan_stride = stride(wdim);
-        std::vector<int64_t> ns_strides;
-        std::vector<int64_t> ns_sizes;
-        for (int64_t d = 0; d < ndim; ++d) {
-            if (d != wdim) {
-                ns_strides.push_back(stride(d));
-                ns_sizes.push_back(size(d));
-            }
-        }
-        const int64_t ns_ndim = static_cast<int64_t>(ns_sizes.size());
-        auto* idx_ptr = indices.data_ptr<int64_t>();
-        const auto* src_ptr_generic = data_ptr();
-        const int64_t elem_sz = static_cast<int64_t>(element_size());
-#pragma omp parallel for
-        for (int64_t row = 0; row < num_rows; ++row) {
-            int64_t base = 0;
-            int64_t r = row;
-            for (int64_t d = ns_ndim - 1; d >= 0; --d) {
-                const auto sz = ns_sizes[static_cast<std::size_t>(d)];
-                base += (r % sz) * ns_strides[static_cast<std::size_t>(d)];
-                r /= sz;
-            }
-            int64_t best_idx = 0;
-            idx_ptr[base] = 0;
-            for (int64_t j = 1; j < scan_len; ++j) {
-                const int64_t off = base + (j * scan_stride);
-                const int64_t best_off = base + (best_idx * scan_stride);
-                bool less = false;
-                if (dt == ScalarType::Float) {
-                    less = static_cast<const float*>(src_ptr_generic)[off] <
-                           static_cast<const float*>(src_ptr_generic)[best_off];
-                } else if (dt == ScalarType::Double) {
-                    less = static_cast<const double*>(src_ptr_generic)[off] <
-                           static_cast<const double*>(src_ptr_generic)[best_off];
-                } else if (dt == ScalarType::Int) {
-                    less = static_cast<const std::int32_t*>(src_ptr_generic)[off] <
-                           static_cast<const std::int32_t*>(src_ptr_generic)[best_off];
-                } else if (dt == ScalarType::Long) {
-                    less = static_cast<const std::int64_t*>(src_ptr_generic)[off] <
-                           static_cast<const std::int64_t*>(src_ptr_generic)[best_off];
-                } else {
-                    less = std::memcmp(
-                        static_cast<const char*>(src_ptr_generic) + off * elem_sz,
-                        static_cast<const char*>(src_ptr_generic) + best_off * elem_sz,
-                        static_cast<std::size_t>(elem_sz)) < 0;
-                }
-                if (less) { best_idx = j; }
-                idx_ptr[off] = best_idx;
-            }
-        }
+    Tensor src = this->contiguous();
+    const int64_t wdim = wrap_dim(dim, src.dim());
+    Tensor values = empty_like(src);
+    kernel::Scan(src, values, wdim, kernel::ScanOpCode::CumMin);
+    Tensor indices;
+    if (src.is_cpu()) {
+        indices = cum_extreme_indices(src, wdim, /*is_max=*/false);
     } else {
-        Tensor src_cpu = this->cpu();
+        Tensor src_cpu = src.cpu();
         auto [val_cpu, idx_cpu] = src_cpu.cummin(wdim);
+        indices = zt::empty_like(values, zt::dtype(ScalarType::Long));
         indices.copy_(idx_cpu);
     }
     return {values, indices};
