@@ -834,4 +834,67 @@ TEST(CudaTernary, WhereBroadcast) {
     for (int i = 0; i < 4; ++i) EXPECT_EQ(r.data_ptr<int32_t>()[i], 2);
 }
 
+// ── §8.6.B: extended reductions on CUDA ──────────────────────────────────
+TEST(CudaReduction, Prod) {
+    auto a = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat)).cuda();  // [1,2,3]
+    EXPECT_FLOAT_EQ(a.prod().cpu().item<float>(), 6.0f);
+}
+
+TEST(CudaReduction, ArgMinMax) {
+    auto a = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 3})
+                 .cuda();
+    auto argmin0 = a.argmin(0).cpu();
+    const auto* amin = argmin0.data_ptr<int64_t>();
+    EXPECT_EQ(amin[0], 0);
+    EXPECT_EQ(amin[1], 0);
+    EXPECT_EQ(amin[2], 0);
+
+    auto argmax1 = a.argmax(1).cpu();
+    const auto* amax = argmax1.data_ptr<int64_t>();
+    EXPECT_EQ(amax[0], 2);
+    EXPECT_EQ(amax[1], 2);
+}
+
+TEST(CudaReduction, NanMinMax) {
+    float nan = std::numeric_limits<float>::quiet_NaN();
+    auto t = zt::full({4}, zt::Scalar(0.0f), zt::dtype(zt::kFloat));
+    t.data_ptr<float>()[0] = nan;
+    t.data_ptr<float>()[1] = 3.0f;
+    t.data_ptr<float>()[2] = 1.0f;
+    t.data_ptr<float>()[3] = nan;
+    auto tc = t.cuda();
+    EXPECT_FLOAT_EQ(tc.nanmin().cpu().item<float>(), 1.0f);
+    EXPECT_FLOAT_EQ(tc.nanmax().cpu().item<float>(), 3.0f);
+}
+
+TEST(CudaReduction, AllAny) {
+    auto t = zt::full({3}, zt::Scalar(true), zt::dtype(zt::kBool)).cuda();
+    EXPECT_TRUE(t.all().cpu().item<bool>());
+    EXPECT_TRUE(t.any().cpu().item<bool>());  // all true → any = true
+}
+
+// ── §8.6.B: scan on CUDA ────────────────────────────────────────────────
+TEST(CudaScan, CumSum) {
+    auto a = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kFloat)).cuda();
+    auto s = a.cumsum(0).cpu();
+    const auto* p = s.data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 0.0f);
+    EXPECT_FLOAT_EQ(p[1], 1.0f);
+    EXPECT_FLOAT_EQ(p[2], 3.0f);
+    EXPECT_FLOAT_EQ(p[3], 6.0f);
+    EXPECT_FLOAT_EQ(p[4], 10.0f);
+}
+
+TEST(CudaScan, CumSum2D) {
+    auto m = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat))
+                 .reshape({2, 3})
+                 .cuda();
+    auto s0 = m.cumsum(0).cpu();
+    const auto* p0 = s0.data_ptr<float>();
+    EXPECT_FLOAT_EQ(p0[3], 3.0f);
+    EXPECT_FLOAT_EQ(p0[4], 5.0f);
+    EXPECT_FLOAT_EQ(p0[5], 7.0f);
+}
+
 #endif  // BUILD_CUDA_MODULE

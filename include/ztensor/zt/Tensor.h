@@ -366,8 +366,9 @@ public:
     // ── reductions ─────────────────────────────────────────────────────────
     // Full reduction (all axes) collapses to a 0-d scalar; the `dims` overloads
     // reduce specific axes. keepdim keeps reduced axes as size 1. Output dtype:
-    // sum/min/max preserve the input dtype; mean of an integer tensor is Float
-    // (else the input dtype).
+    // sum/min/max/prod preserve the input dtype; mean of an integer tensor is
+    // Float (else the input dtype); argmin/argmax always return Long (int64
+    // indices); all/any require Bool input; var/std/norm always return Float.
     Tensor sum() const;
     Tensor mean() const;
     Tensor max() const;
@@ -376,6 +377,67 @@ public:
     Tensor mean(IntArrayRef dims, bool keepdim = false) const;
     Tensor max(IntArrayRef dims, bool keepdim = false) const;
     Tensor min(IntArrayRef dims, bool keepdim = false) const;
+
+    // ── §8.6.B reduction extensions ──────────────────────────────────────
+    Tensor prod() const;
+    Tensor prod(IntArrayRef dims, bool keepdim = false) const;
+
+    /// Argmin / argmax: return int64 indices of the extreme value along the
+    /// reduced axes.  Tie-breaking selects the smallest flat index within the
+    /// reduced subspace.
+    Tensor argmin() const;
+    Tensor argmin(IntArrayRef dims, bool keepdim = false) const;
+    Tensor argmax() const;
+    Tensor argmax(IntArrayRef dims, bool keepdim = false) const;
+
+    /// NaN-skipping min/max.  Only meaningful for floating-point types;
+    /// integral types fall through to the regular min/max.
+    Tensor nanmin() const;
+    Tensor nanmin(IntArrayRef dims, bool keepdim = false) const;
+    Tensor nanmax() const;
+    Tensor nanmax(IntArrayRef dims, bool keepdim = false) const;
+
+    /// Boolean reductions: input is cast to Bool; output is Bool.
+    Tensor all() const;
+    Tensor all(IntArrayRef dims, bool keepdim = false) const;
+    Tensor any() const;
+    Tensor any(IntArrayRef dims, bool keepdim = false) const;
+
+    /// Count of non-zero elements.  Full reduction returns a 0-d Long scalar.
+    Tensor count_nonzero() const;
+    Tensor count_nonzero(IntArrayRef dims, bool keepdim = false) const;
+
+    // ── §8.6.B statistical functions ─────────────────────────────────────
+    /// Variance with optional Bessel correction (unbiased = ddof=1).
+    /// Integer inputs are promoted to Float.
+    Tensor var(IntArrayRef dims, bool keepdim = false,
+               bool unbiased = true) const;
+    Tensor var(bool unbiased = true) const;
+
+    /// Standard deviation: sqrt(var(...)).
+    Tensor std(IntArrayRef dims, bool keepdim = false,
+               bool unbiased = true) const;
+    Tensor std(bool unbiased = true) const;
+
+    /// p-norm along specified axes.  p=0 (count nonzero), p=1 (L1),
+    /// p=2 (L2 / Frobenius), p=-1 (infinity / max-norm).
+    Tensor norm(const Scalar& p, IntArrayRef dims,
+                bool keepdim = false) const;
+    Tensor norm(const Scalar& p = Scalar(2)) const;
+
+    // ── §8.6.B scan (cumulative operations along an axis) ────────────────
+    /// Inclusive cumulative sum along `dim`.  Output has the same shape and
+    /// dtype as the input.
+    Tensor cumsum(int64_t dim) const;
+
+    /// Inclusive cumulative product along `dim`.
+    Tensor cumprod(int64_t dim) const;
+
+    /// Inclusive cumulative max/min along `dim`.
+    /// Returns (values, indices) pair.  Tie-breaking prefers the smallest
+    /// index.
+    std::pair<Tensor, Tensor> cummax(int64_t dim) const;
+    std::pair<Tensor, Tensor> cummin(int64_t dim) const;
 
     // ── linear algebra (DESIGN §8.5.A) ─────────────────────────────────────
     // Only Float / Double / Half are supported. BFloat16 and integer matmul

@@ -335,3 +335,218 @@ TEST(ReductionEdgeCases, MinWithNegInf) {
     EXPECT_TRUE(std::isinf(t.min().item<float>()));
     EXPECT_LT(t.min().item<float>(), 0.F);  // -inf, not +inf
 }
+
+// ===========================================================================
+// §8.6.B extended reductions: prod
+// ===========================================================================
+TEST_F(ReductionTest, ProdFull) {
+    auto p = a.prod();
+    EXPECT_EQ(p.dim(), 0);
+    EXPECT_EQ(p.scalar_type(), zt::kInt);
+    EXPECT_EQ(p.item<int32_t>(), 0);  // includes a zero
+
+    auto b = zt::full({3}, zt::Scalar(2), zt::dtype(zt::kInt));
+    EXPECT_EQ(b.prod().item<int32_t>(), 8);  // 2*2*2
+}
+
+TEST_F(ReductionTest, ProdKeepdim) {
+    auto b = zt::full({2, 2}, zt::Scalar(3), zt::dtype(zt::kInt));
+    auto p = b.prod({0}, /*keepdim=*/true);  // {1, 2}
+    ASSERT_EQ(p.dim(), 2);
+    EXPECT_EQ(p.size(0), 1);
+    EXPECT_EQ(p.size(1), 2);
+    EXPECT_EQ(p.data_ptr<int32_t>()[0], 9);  // 3*3
+    EXPECT_EQ(p.data_ptr<int32_t>()[1], 9);
+}
+
+TEST_F(ReductionTest, ProdEmpty) {
+    auto t = zt::zeros({0, 3}, zt::dtype(zt::kFloat));
+    auto p = t.prod(1);  // empty product = 1 for each of 0 rows
+    EXPECT_EQ(p.numel(), 0);
+}
+
+// ===========================================================================
+// §8.6.B extended reductions: argmin / argmax
+// ===========================================================================
+TEST_F(ReductionTest, ArgMinFull) {
+    auto idx = a.argmin();
+    EXPECT_EQ(idx.scalar_type(), zt::kLong);
+    EXPECT_EQ(idx.item<int64_t>(), 0);  // first zero is at position 0
+}
+
+TEST_F(ReductionTest, ArgMaxFull) {
+    auto idx = a.argmax();
+    EXPECT_EQ(idx.scalar_type(), zt::kLong);
+    EXPECT_EQ(idx.item<int64_t>(), 5);  // max=5 at position 5
+}
+
+TEST_F(ReductionTest, ArgMinDim) {
+    auto am = a.argmin(0);  // column-wise: [[0,3],[1,4],[2,5]] → argmin per col
+    EXPECT_EQ(am.dim(), 1);
+    EXPECT_EQ(am.size(0), 3);
+    const auto* p = am.data_ptr<int64_t>();
+    EXPECT_EQ(p[0], 0);  // col 0: min(0,3) → row 0
+    EXPECT_EQ(p[1], 0);  // col 1: min(1,4) → row 0
+    EXPECT_EQ(p[2], 0);  // col 2: min(2,5) → row 0
+}
+
+TEST_F(ReductionTest, ArgMaxDim) {
+    auto am = a.argmax(1);  // row-wise: [[0,1,2],[3,4,5]] → argmax per row
+    EXPECT_EQ(am.dim(), 1);
+    EXPECT_EQ(am.size(0), 2);
+    const auto* p = am.data_ptr<int64_t>();
+    EXPECT_EQ(p[0], 2);  // row 0: max(0,1,2) → col 2
+    EXPECT_EQ(p[1], 2);  // row 1: max(3,4,5) → col 2
+}
+
+TEST_F(ReductionTest, ArgMinKeepdim) {
+    auto am = a.argmin(1, /*keepdim=*/true);
+    ASSERT_EQ(am.dim(), 2);
+    EXPECT_EQ(am.size(0), 2);
+    EXPECT_EQ(am.size(1), 1);
+    EXPECT_EQ(am.data_ptr<int64_t>()[0], 0);
+}
+
+TEST_F(ReductionTest, ArgMinTieBreak) {
+    // All elements equal: tie-breaking should pick smallest index.
+    auto t = zt::full({2, 3}, zt::Scalar(5), zt::dtype(zt::kInt));
+    auto idx = t.argmax(0);
+    const auto* p = idx.data_ptr<int64_t>();
+    // Both rows have 5 in each column → smallest index (row 0) wins.
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 0);
+    EXPECT_EQ(p[2], 0);
+}
+
+// ===========================================================================
+// §8.6.B extended reductions: nanmin / nanmax
+// ===========================================================================
+TEST(ReductionNanTest, NanMinSkipsNaN) {
+    auto t = zt::full({4}, zt::Scalar(0.0), zt::dtype(zt::kFloat));
+    t.data_ptr<float>()[0] = std::numeric_limits<float>::quiet_NaN();
+    t.data_ptr<float>()[1] = 3.0f;
+    t.data_ptr<float>()[2] = 1.0f;
+    t.data_ptr<float>()[3] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FLOAT_EQ(t.nanmin().item<float>(), 1.0f);
+}
+
+TEST(ReductionNanTest, NanMaxSkipsNaN) {
+    auto t = zt::full({4}, zt::Scalar(0.0), zt::dtype(zt::kFloat));
+    t.data_ptr<float>()[0] = std::numeric_limits<float>::quiet_NaN();
+    t.data_ptr<float>()[1] = 1.0f;
+    t.data_ptr<float>()[2] = 3.0f;
+    t.data_ptr<float>()[3] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FLOAT_EQ(t.nanmax().item<float>(), 3.0f);
+}
+
+TEST(ReductionNanTest, NanMinAllNaN) {
+    auto t = zt::full({3}, zt::Scalar(0.0), zt::dtype(zt::kFloat));
+    float nan = std::numeric_limits<float>::quiet_NaN();
+    t.data_ptr<float>()[0] = nan;
+    t.data_ptr<float>()[1] = nan;
+    t.data_ptr<float>()[2] = nan;
+    // All NaN: no valid element combines, result stays at the identity
+    // (FLT_MAX for nanmin, FLT_LOWEST for nanmax).
+    EXPECT_FLOAT_EQ(t.nanmin().item<float>(),
+                    std::numeric_limits<float>::max());
+    EXPECT_FLOAT_EQ(t.nanmax().item<float>(),
+                    std::numeric_limits<float>::lowest());
+}
+
+TEST(ReductionNanTest, NanMinIntegralFallsThrough) {
+    auto t = zt::full({3}, zt::Scalar(42), zt::dtype(zt::kInt));
+    EXPECT_EQ(t.nanmin().item<int32_t>(), 42);
+}
+
+// ===========================================================================
+// §8.6.B extended reductions: all / any
+// ===========================================================================
+TEST(ReductionBoolTest, AllTrue) {
+    auto t = zt::full({3}, zt::Scalar(true), zt::dtype(zt::kBool));
+    EXPECT_TRUE(t.all().item<bool>());
+}
+
+TEST(ReductionBoolTest, AllFalse) {
+    auto t = zt::full({3}, zt::Scalar(true), zt::dtype(zt::kBool));
+    t.data_ptr<bool>()[1] = false;
+    EXPECT_FALSE(t.all().item<bool>());
+}
+
+TEST(ReductionBoolTest, AnyTrue) {
+    auto t = zt::full({3}, zt::Scalar(false), zt::dtype(zt::kBool));
+    t.data_ptr<bool>()[1] = true;
+    EXPECT_TRUE(t.any().item<bool>());
+}
+
+TEST(ReductionBoolTest, AnyFalse) {
+    auto t = zt::full({3}, zt::Scalar(false), zt::dtype(zt::kBool));
+    EXPECT_FALSE(t.any().item<bool>());
+}
+
+TEST(ReductionBoolTest, AllAnyKeepdim) {
+    auto t = zt::full({2, 2}, zt::Scalar(true), zt::dtype(zt::kBool));
+    auto a0 = t.all({0}, true);
+    ASSERT_EQ(a0.dim(), 2);
+    EXPECT_EQ(a0.size(0), 1);
+    EXPECT_EQ(a0.size(1), 2);
+    EXPECT_TRUE(a0.data_ptr<bool>()[0]);
+}
+
+// ===========================================================================
+// §8.6.B: count_nonzero
+// ===========================================================================
+TEST(ReductionCountTest, CountNonzeroFull) {
+    auto t = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kInt));
+    EXPECT_EQ(t.count_nonzero().item<int64_t>(), 4);  // 0,1,2,3,4 → 4 nonzero
+}
+
+TEST(ReductionCountTest, CountNonzeroAllZero) {
+    auto t = zt::zeros({3, 3}, zt::dtype(zt::kFloat));
+    EXPECT_EQ(t.count_nonzero().item<int64_t>(), 0);
+}
+
+// ===========================================================================
+// §8.6.B: var / std
+// ===========================================================================
+TEST(ReductionStatTest, VarUnbiased) {
+    auto t = zt::arange(1.0, 6.0, 1.0, zt::dtype(zt::kFloat));  // [1,2,3,4,5]
+    auto v = t.var(true);  // ddof=1 → var = 2.5
+    EXPECT_FLOAT_EQ(v.item<float>(), 2.5f);
+}
+
+TEST(ReductionStatTest, VarBiased) {
+    auto t = zt::arange(1.0, 6.0, 1.0, zt::dtype(zt::kFloat));  // [1,2,3,4,5]
+    auto v = t.var(false);  // ddof=0 → var = 2.0
+    EXPECT_FLOAT_EQ(v.item<float>(), 2.0f);
+}
+
+TEST(ReductionStatTest, StdUnbiased) {
+    auto t = zt::arange(1.0, 6.0, 1.0, zt::dtype(zt::kFloat));
+    auto s = t.std(true);  // sqrt(2.5) ≈ 1.58113883
+    EXPECT_NEAR(s.item<float>(), 1.58113883f, 1e-5f);
+}
+
+// ===========================================================================
+// §8.6.B: norm
+// ===========================================================================
+TEST(ReductionNormTest, NormL1) {
+    auto t = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [1,2,3]
+    EXPECT_FLOAT_EQ(t.norm(zt::Scalar(1)).item<float>(), 6.0f);  // 1+2+3
+}
+
+TEST(ReductionNormTest, NormL2) {
+    auto t = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [1,2,3]
+    float expected = std::sqrt(1.0f + 4.0f + 9.0f);  // sqrt(14)
+    EXPECT_FLOAT_EQ(t.norm(zt::Scalar(2)).item<float>(), expected);
+}
+
+TEST(ReductionNormTest, NormL0) {
+    auto t = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kFloat));  // [0,1,2,3,4]
+    auto n = t.norm(zt::Scalar(0)).item<float>();  // count nonzero
+    EXPECT_FLOAT_EQ(n, 4.0f);
+}
+
+TEST(ReductionNormTest, NormInf) {
+    auto t = zt::arange(-3.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [-3,-2,-1,0,1,2,3]
+    EXPECT_FLOAT_EQ(t.norm(zt::Scalar(-1)).item<float>(), 3.0f);  // max abs
+}

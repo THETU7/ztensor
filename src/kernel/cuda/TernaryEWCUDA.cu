@@ -21,6 +21,7 @@ void TernaryEWCUDA(const Tensor& cond,
                    const Tensor& b,
                    const Tensor& dst,
                    TernaryEWOpCode op) {
+    (void)op;  // only one op code (Where) currently
     if (cond.scalar_type() != zt::ScalarType::Bool) {
         ZT_LOG_ERROR("TernaryEWCUDA: cond must be Bool, got {}",
                      zt::toString(cond.scalar_type()));

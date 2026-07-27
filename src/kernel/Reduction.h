@@ -17,6 +17,11 @@ enum class ReductionOpCode : std::uint8_t {
     Mean,  // Sum + post-scale by 1/reduction_count.
     Min,
     Max,
+    Prod,    // Product (identity = 1, combine = acc * v).
+    NanMin,  // Min that skips NaN (identity = max).
+    NanMax,  // Max that skips NaN (identity = lowest).
+    All,     // Logical AND — Bool input, Bool output (identity = true).
+    Any,     // Logical OR  — Bool input, Bool output (identity = false).
 };
 
 /// Reduce `src` over `reduction_dims` into `dst`.

@@ -8,6 +8,7 @@
 // optimization for large inputs.
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 
@@ -20,23 +21,54 @@
 namespace zt::kernel {
 namespace {
 
+// NaN detection helper: integral types are never NaN; floating-point types
+// use std::isnan; Half/BFloat16 convert to float for the check.
+template <typename T>
+constexpr bool is_nan(T /*v*/) {
+    return false;
+}
+template <>
+inline bool is_nan<float>(float v) {
+    return std::isnan(v);
+}
+template <>
+inline bool is_nan<double>(double v) {
+    return std::isnan(v);
+}
+template <>
+inline bool is_nan<Half>(Half v) {
+    return std::isnan(static_cast<float>(v));
+}
+template <>
+inline bool is_nan<BFloat16>(BFloat16 v) {
+    return std::isnan(static_cast<float>(v));
+}
+
 // Identity element for `op`. Min/Max error on empty inputs at the call site.
-template<typename T>
+template <typename T>
 T identity_value(ReductionOpCode op) {
     switch (op) {
         case ReductionOpCode::Sum:
         case ReductionOpCode::Mean:
             return static_cast<T>(0);
         case ReductionOpCode::Min:
+        case ReductionOpCode::NanMin:
             return std::numeric_limits<T>::max();
         case ReductionOpCode::Max:
+        case ReductionOpCode::NanMax:
             return std::numeric_limits<T>::lowest();
+        case ReductionOpCode::Prod:
+            return static_cast<T>(1);
+        case ReductionOpCode::All:
+            return static_cast<T>(true);
+        case ReductionOpCode::Any:
+            return static_cast<T>(false);
     }
     ZT_LOG_ERROR("ReductionCPU: unsupported op code {}", static_cast<int>(op));
 }
 
 // Fold one source value `v` into the running accumulator `acc`.
-template<typename T>
+template <typename T>
 T combine_value(ReductionOpCode op, T acc, T v) {
     switch (op) {
         case ReductionOpCode::Sum:
@@ -46,6 +78,18 @@ T combine_value(ReductionOpCode op, T acc, T v) {
             return v < acc ? v : acc;
         case ReductionOpCode::Max:
             return v > acc ? v : acc;
+        case ReductionOpCode::Prod:
+            return static_cast<T>(acc * v);
+        case ReductionOpCode::NanMin:
+            if (is_nan(v)) { return acc; }
+            return v < acc ? v : acc;
+        case ReductionOpCode::NanMax:
+            if (is_nan(v)) { return acc; }
+            return v > acc ? v : acc;
+        case ReductionOpCode::All:
+            return static_cast<T>(acc && v);
+        case ReductionOpCode::Any:
+            return static_cast<T>(acc || v);
     }
     ZT_LOG_ERROR("ReductionCPU: unsupported op code {}", static_cast<int>(op));
 }
@@ -56,13 +100,16 @@ void ReductionCPU(const Tensor& src,
                   const Tensor& dst,
                   IntArrayRef reduction_dims,
                   ReductionOpCode op) {
-    // Sum of an empty tensor is 0 (the identity); Min/Max/Mean have none.
-    if (src.numel() == 0 && op != ReductionOpCode::Sum) {
+    // Sum/Prod/All/Any of an empty tensor is the identity; Min/Max/Mean are
+    // undefined on an empty reduction set.
+    if (src.numel() == 0 && op != ReductionOpCode::Sum &&
+        op != ReductionOpCode::Prod && op != ReductionOpCode::All &&
+        op != ReductionOpCode::Any) {
         ZT_LOG_ERROR("ReductionCPU: zero-size tensor has no identity for op {}",
                      static_cast<int>(op));
     }
 
-    ZT_DISPATCH_SCALARTYPE_TO_TEMPLATE(src.scalar_type(), [&] {
+    ZT_DISPATCH_SCALARTYPE_TO_TEMPLATE_WITH_BOOL(src.scalar_type(), [&] {
         const auto identity = identity_value<scalar_t>(op);
 
         // Seed dst with the identity (dst is freshly allocated / contiguous).

@@ -31,7 +31,9 @@
 #include "kernel/MatMul.h"
 #include "kernel/NonZero.h"
 #include "kernel/Rand.h"
+#include "kernel/ArgReduce.h"
 #include "kernel/Reduction.h"
+#include "kernel/Scan.h"
 #include "kernel/TernaryEW.h"
 #include "kernel/UnaryEW.h"
 
@@ -1302,6 +1304,374 @@ Tensor Tensor::max(IntArrayRef dims, bool keepdim) const {
 Tensor Tensor::min(IntArrayRef dims, bool keepdim) const {
     return do_reduction(
         *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Min);
+}
+
+// ── §8.6.B extended reductions ───────────────────────────────────────────────
+
+Tensor Tensor::prod() const {
+    return do_reduction(*this,
+                        IntArrayRef(all_dims(dim())),
+                        /*keepdim=*/false,
+                        scalar_type(),
+                        kernel::ReductionOpCode::Prod);
+}
+Tensor Tensor::prod(IntArrayRef dims, bool keepdim) const {
+    return do_reduction(
+        *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::Prod);
+}
+
+// argmin/argmax: output is always Long (int64).
+namespace {
+Tensor do_arg_reduction(const Tensor& self,
+                        IntArrayRef dims,
+                        bool keepdim,
+                        kernel::ArgReduceOp op) {
+    const int64_t ndim = self.dim();
+    const std::vector<int64_t> rdims = resolve_reduction_dims(dims, ndim);
+    const std::vector<int64_t> keep_vec =
+        core::ReductionShape(self.sizes(), IntArrayRef(rdims), true);
+    const Tensor::ShapeVector keep_shape(keep_vec.begin(), keep_vec.end());
+    Tensor dst(keep_shape, ScalarType::Long, self.device());
+    if (rdims.empty()) {
+        dst.zero_();  // no reduction: every element is arg of itself → idx 0
+    } else {
+        kernel::ArgReduce(self, dst, IntArrayRef(rdims), op);
+    }
+    if (keepdim) { return dst; }
+    const std::vector<int64_t> flat_vec =
+        core::ReductionShape(self.sizes(), IntArrayRef(rdims), false);
+    return dst.reshape(flat_vec);
+}
+}  // namespace
+
+Tensor Tensor::argmin() const {
+    return do_arg_reduction(
+        *this, IntArrayRef(all_dims(dim())), false, kernel::ArgReduceOp::ArgMin);
+}
+Tensor Tensor::argmin(IntArrayRef dims, bool keepdim) const {
+    return do_arg_reduction(*this, dims, keepdim, kernel::ArgReduceOp::ArgMin);
+}
+Tensor Tensor::argmax() const {
+    return do_arg_reduction(
+        *this, IntArrayRef(all_dims(dim())), false, kernel::ArgReduceOp::ArgMax);
+}
+Tensor Tensor::argmax(IntArrayRef dims, bool keepdim) const {
+    return do_arg_reduction(*this, dims, keepdim, kernel::ArgReduceOp::ArgMax);
+}
+
+// nanmin/nanmax: for floating types use the NaN-skipping kernel; for integral
+// types fall through to regular min/max.
+Tensor Tensor::nanmin() const {
+    if (isFloatingType(scalar_type())) {
+        return do_reduction(*this,
+                            IntArrayRef(all_dims(dim())),
+                            false,
+                            scalar_type(),
+                            kernel::ReductionOpCode::NanMin);
+    }
+    return min();
+}
+Tensor Tensor::nanmin(IntArrayRef dims, bool keepdim) const {
+    if (isFloatingType(scalar_type())) {
+        return do_reduction(
+            *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::NanMin);
+    }
+    return min(dims, keepdim);
+}
+Tensor Tensor::nanmax() const {
+    if (isFloatingType(scalar_type())) {
+        return do_reduction(*this,
+                            IntArrayRef(all_dims(dim())),
+                            false,
+                            scalar_type(),
+                            kernel::ReductionOpCode::NanMax);
+    }
+    return max();
+}
+Tensor Tensor::nanmax(IntArrayRef dims, bool keepdim) const {
+    if (isFloatingType(scalar_type())) {
+        return do_reduction(
+            *this, dims, keepdim, scalar_type(), kernel::ReductionOpCode::NanMax);
+    }
+    return max(dims, keepdim);
+}
+
+// all/any: cast input to Bool, reduce, output is Bool.
+Tensor Tensor::all() const {
+    Tensor src = this->to(ScalarType::Bool);
+    return do_reduction(src,
+                        IntArrayRef(all_dims(dim())),
+                        false,
+                        ScalarType::Bool,
+                        kernel::ReductionOpCode::All);
+}
+Tensor Tensor::all(IntArrayRef dims, bool keepdim) const {
+    Tensor src = this->to(ScalarType::Bool);
+    return do_reduction(
+        src, dims, keepdim, ScalarType::Bool, kernel::ReductionOpCode::All);
+}
+Tensor Tensor::any() const {
+    Tensor src = this->to(ScalarType::Bool);
+    return do_reduction(src,
+                        IntArrayRef(all_dims(dim())),
+                        false,
+                        ScalarType::Bool,
+                        kernel::ReductionOpCode::Any);
+}
+Tensor Tensor::any(IntArrayRef dims, bool keepdim) const {
+    Tensor src = this->to(ScalarType::Bool);
+    return do_reduction(
+        src, dims, keepdim, ScalarType::Bool, kernel::ReductionOpCode::Any);
+}
+
+// count_nonzero: (src != 0).to(Long).sum()
+Tensor Tensor::count_nonzero() const {
+    return this->ne(Scalar(0)).to(ScalarType::Long).sum();
+}
+Tensor Tensor::count_nonzero(IntArrayRef dims, bool keepdim) const {
+    return this->ne(Scalar(0)).to(ScalarType::Long).sum(dims, keepdim);
+}
+
+// ── §8.6.B statistical functions (pure Tensor composition) ───────────────────
+
+Tensor Tensor::var(IntArrayRef dims, bool keepdim, bool unbiased) const {
+    ScalarType dt =
+        isFloatingType(scalar_type()) ? scalar_type() : ScalarType::Float;
+    Tensor src = (scalar_type() == dt) ? *this : this->to(dt);
+    // mean_x with keepdim for broadcasting back
+    Tensor mean_x = src.mean(dims, /*keepdim=*/true);
+    Tensor diff = src.sub(mean_x);
+    Tensor sq = diff.mul(diff);
+    // Compute N = product of reduced dim sizes
+    const int64_t ndim = src.dim();
+    const std::vector<int64_t> rdims = resolve_reduction_dims(dims, ndim);
+    int64_t n = 1;
+    for (int64_t d : rdims) { n *= src.size(d); }
+    int64_t divisor = unbiased ? (n > 1 ? n - 1 : 1) : n;
+    if (divisor <= 0) { divisor = 1; }
+    double inv = 1.0 / static_cast<double>(divisor);
+    Tensor sum_sq = sq.sum(dims, /*keepdim=*/true);
+    // Use the same dtype as the source for the scalar to avoid promotion.
+    Tensor result;
+    if (dt == ScalarType::Double) {
+        result = sum_sq.mul(Scalar(inv));
+    } else {
+        result = sum_sq.mul(Scalar(static_cast<float>(inv)));
+    }
+    if (!keepdim) {
+        const std::vector<int64_t> flat_vec =
+            core::ReductionShape(src.sizes(), IntArrayRef(rdims), false);
+        result = result.reshape(flat_vec);
+    }
+    return result;
+}
+Tensor Tensor::var(bool unbiased) const {
+    return var(IntArrayRef(all_dims(dim())), false, unbiased);
+}
+
+Tensor Tensor::std(IntArrayRef dims, bool keepdim, bool unbiased) const {
+    return var(dims, keepdim, unbiased).sqrt();
+}
+Tensor Tensor::std(bool unbiased) const {
+    return var(unbiased).sqrt();
+}
+
+Tensor Tensor::norm(const Scalar& p, IntArrayRef dims, bool keepdim) const {
+    ScalarType dt =
+        isFloatingType(scalar_type()) ? scalar_type() : ScalarType::Float;
+    Tensor src = (scalar_type() == dt) ? *this : this->to(dt);
+    int p_int = static_cast<int>(p.toInt64());
+    if (p_int == 0) {
+        return src.ne(Scalar(0)).to(ScalarType::Long).sum(dims, keepdim).to(dt);
+    }
+    Tensor abs_x = src.abs();
+    if (p_int == 1) {
+        return abs_x.sum(dims, keepdim);
+    }
+    if (p_int == 2) {
+        return abs_x.pow(Scalar(2)).sum(dims, keepdim).sqrt();
+    }
+    if (p_int == -1) {
+        // Infinity norm: max of absolute values.
+        return abs_x.max(dims, keepdim);
+    }
+    ZT_LOG_ERROR("norm: unsupported p={} (only 0, 1, 2, -1=inf)", p_int);
+}
+Tensor Tensor::norm(const Scalar& p) const {
+    return norm(p, IntArrayRef(all_dims(dim())), /*keepdim=*/false);
+}
+
+// ── §8.6.B scan methods ──────────────────────────────────────────────────────
+
+Tensor Tensor::cumsum(int64_t dim) const {
+    const int64_t ndim = this->dim();
+    const int64_t wdim = wrap_dim(dim, ndim);
+    Tensor dst = empty_like(*this);
+    kernel::Scan(*this, dst, wdim, kernel::ScanOpCode::CumSum);
+    return dst;
+}
+Tensor Tensor::cumprod(int64_t dim) const {
+    const int64_t ndim = this->dim();
+    const int64_t wdim = wrap_dim(dim, ndim);
+    Tensor dst = empty_like(*this);
+    kernel::Scan(*this, dst, wdim, kernel::ScanOpCode::CumProd);
+    return dst;
+}
+std::pair<Tensor, Tensor> Tensor::cummax(int64_t dim) const {
+    const int64_t ndim = this->dim();
+    const int64_t wdim = wrap_dim(dim, ndim);
+    Tensor values = empty_like(*this);
+    kernel::Scan(*this, values, wdim, kernel::ScanOpCode::CumMax);
+    // Build indices via a simple scan: compare src == values to find the
+    // first occurrence of each max.  We create a position tensor along dim
+    // and select the position where the maximum first equals the value.
+    // Compute: indices = (src == values) gives mask.  The argmax of mask
+    // along dim gives the first True position, but since cummax is
+    // non-decreasing, each row's "current max position" is just the latest
+    // position where a new max first appeared.
+    // Simple but slow: use a parallel scan to track the running argmax.
+    // We use the ScanCPU pattern but with an index-tracking scan.
+    Tensor indices = zt::empty_like(values, zt::dtype(ScalarType::Long));
+    // For now, compute indices by running a simplified scan on CPU.
+    // This works for both CPU and CUDA tensors by staging to CPU.
+    if (this->is_cpu()) {
+        // Dispatch on dtype for the index computation.
+        const ScalarType dt = scalar_type();
+        const int64_t scan_len = size(wdim);
+        const int64_t num_rows = numel() / scan_len;
+        const int64_t scan_stride = stride(wdim);
+        // Build non-scan strides and sizes.
+        std::vector<int64_t> ns_strides;
+        std::vector<int64_t> ns_sizes;
+        for (int64_t d = 0; d < ndim; ++d) {
+            if (d != wdim) {
+                ns_strides.push_back(stride(d));
+                ns_sizes.push_back(size(d));
+            }
+        }
+        const int64_t ns_ndim = static_cast<int64_t>(ns_sizes.size());
+        auto* idx_ptr = indices.data_ptr<int64_t>();
+        const auto* src_ptr_generic = data_ptr();
+        const int64_t elem_sz = static_cast<int64_t>(element_size());
+        // Byte-level compare for equality: we treat the data as raw bytes
+        // and do the scan at the appropriate element level.
+        // Dispatch on element size to avoid template complexity.
+        // This is correctness-first: we iterate O(num_rows * scan_len).
+#pragma omp parallel for
+        for (int64_t row = 0; row < num_rows; ++row) {
+            int64_t base = 0;
+            int64_t r = row;
+            for (int64_t d = ns_ndim - 1; d >= 0; --d) {
+                const auto sz = ns_sizes[static_cast<std::size_t>(d)];
+                base += (r % sz) * ns_strides[static_cast<std::size_t>(d)];
+                r /= sz;
+            }
+            int64_t best_idx = 0;
+            idx_ptr[base] = 0;
+            // Compare values element-wise using memcmp for generality.
+            for (int64_t j = 1; j < scan_len; ++j) {
+                const int64_t off = base + (j * scan_stride);
+                const int64_t best_off = base + (best_idx * scan_stride);
+                // Compare src[off] with src[best_off]: if src[off] >
+                // src[best_off], update best_idx.
+                bool greater = false;
+                if (dt == ScalarType::Float) {
+                    greater = static_cast<const float*>(src_ptr_generic)[off] >
+                              static_cast<const float*>(src_ptr_generic)[best_off];
+                } else if (dt == ScalarType::Double) {
+                    greater = static_cast<const double*>(src_ptr_generic)[off] >
+                              static_cast<const double*>(src_ptr_generic)[best_off];
+                } else if (dt == ScalarType::Int) {
+                    greater = static_cast<const std::int32_t*>(src_ptr_generic)[off] >
+                              static_cast<const std::int32_t*>(src_ptr_generic)[best_off];
+                } else if (dt == ScalarType::Long) {
+                    greater = static_cast<const std::int64_t*>(src_ptr_generic)[off] >
+                              static_cast<const std::int64_t*>(src_ptr_generic)[best_off];
+                } else {
+                    // Fallback: use values tensor comparison
+                    greater = std::memcmp(
+                        static_cast<const char*>(src_ptr_generic) + off * elem_sz,
+                        static_cast<const char*>(src_ptr_generic) + best_off * elem_sz,
+                        static_cast<std::size_t>(elem_sz)) > 0;
+                }
+                if (greater) { best_idx = j; }
+                idx_ptr[off] = best_idx;
+            }
+        }
+    } else {
+        // CUDA tensor: copy to CPU, compute indices, copy back.
+        Tensor src_cpu = this->cpu();
+        auto [val_cpu, idx_cpu] = src_cpu.cummax(wdim);
+        indices.copy_(idx_cpu);
+    }
+    return {values, indices};
+}
+std::pair<Tensor, Tensor> Tensor::cummin(int64_t dim) const {
+    const int64_t ndim = this->dim();
+    const int64_t wdim = wrap_dim(dim, ndim);
+    Tensor values = empty_like(*this);
+    kernel::Scan(*this, values, wdim, kernel::ScanOpCode::CumMin);
+    Tensor indices = zt::empty_like(values, zt::dtype(ScalarType::Long));
+    if (this->is_cpu()) {
+        const ScalarType dt = scalar_type();
+        const int64_t scan_len = size(wdim);
+        const int64_t num_rows = numel() / scan_len;
+        const int64_t scan_stride = stride(wdim);
+        std::vector<int64_t> ns_strides;
+        std::vector<int64_t> ns_sizes;
+        for (int64_t d = 0; d < ndim; ++d) {
+            if (d != wdim) {
+                ns_strides.push_back(stride(d));
+                ns_sizes.push_back(size(d));
+            }
+        }
+        const int64_t ns_ndim = static_cast<int64_t>(ns_sizes.size());
+        auto* idx_ptr = indices.data_ptr<int64_t>();
+        const auto* src_ptr_generic = data_ptr();
+        const int64_t elem_sz = static_cast<int64_t>(element_size());
+#pragma omp parallel for
+        for (int64_t row = 0; row < num_rows; ++row) {
+            int64_t base = 0;
+            int64_t r = row;
+            for (int64_t d = ns_ndim - 1; d >= 0; --d) {
+                const auto sz = ns_sizes[static_cast<std::size_t>(d)];
+                base += (r % sz) * ns_strides[static_cast<std::size_t>(d)];
+                r /= sz;
+            }
+            int64_t best_idx = 0;
+            idx_ptr[base] = 0;
+            for (int64_t j = 1; j < scan_len; ++j) {
+                const int64_t off = base + (j * scan_stride);
+                const int64_t best_off = base + (best_idx * scan_stride);
+                bool less = false;
+                if (dt == ScalarType::Float) {
+                    less = static_cast<const float*>(src_ptr_generic)[off] <
+                           static_cast<const float*>(src_ptr_generic)[best_off];
+                } else if (dt == ScalarType::Double) {
+                    less = static_cast<const double*>(src_ptr_generic)[off] <
+                           static_cast<const double*>(src_ptr_generic)[best_off];
+                } else if (dt == ScalarType::Int) {
+                    less = static_cast<const std::int32_t*>(src_ptr_generic)[off] <
+                           static_cast<const std::int32_t*>(src_ptr_generic)[best_off];
+                } else if (dt == ScalarType::Long) {
+                    less = static_cast<const std::int64_t*>(src_ptr_generic)[off] <
+                           static_cast<const std::int64_t*>(src_ptr_generic)[best_off];
+                } else {
+                    less = std::memcmp(
+                        static_cast<const char*>(src_ptr_generic) + off * elem_sz,
+                        static_cast<const char*>(src_ptr_generic) + best_off * elem_sz,
+                        static_cast<std::size_t>(elem_sz)) < 0;
+                }
+                if (less) { best_idx = j; }
+                idx_ptr[off] = best_idx;
+            }
+        }
+    } else {
+        Tensor src_cpu = this->cpu();
+        auto [val_cpu, idx_cpu] = src_cpu.cummin(wdim);
+        indices.copy_(idx_cpu);
+    }
+    return {values, indices};
 }
 
 // ---------------------------------------------------------------------------

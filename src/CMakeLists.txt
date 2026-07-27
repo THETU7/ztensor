@@ -49,6 +49,10 @@ set(_zt_sources
     kernel/cpu/CopyCPU.cpp
     kernel/Reduction.cpp
     kernel/cpu/ReductionCPU.cpp
+    kernel/ArgReduce.cpp
+    kernel/cpu/ArgReduceCPU.cpp
+    kernel/Scan.cpp
+    kernel/cpu/ScanCPU.cpp
     kernel/Index.cpp
     kernel/cpu/IndexCPU.cpp
     kernel/NonZero.cpp
@@ -82,6 +86,8 @@ if(BUILD_CUDA_MODULE)
         kernel/cuda/TernaryEWCUDA.cu
         kernel/cuda/CopyCUDA.cu
         kernel/cuda/ReductionCUDA.cu
+        kernel/cuda/ArgReduceCUDA.cu
+        kernel/cuda/ScanCUDA.cu
         kernel/cuda/IndexCUDA.cu
         kernel/cuda/NonZeroCUDA.cu
         kernel/cuda/MatMulCUDA.cu
