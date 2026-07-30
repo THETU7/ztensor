@@ -479,7 +479,7 @@ inline Tensor operator+(const Scalar& x, const Tensor& y) { return y.add(x); }
 | 形状操作 | `contiguous view reshape permute transpose transpose() squeeze unsqueeze expand broadcast_to flatten slice clone` | 仅 shape 计算（不碰数据），CPU/CUDA 通用 |
 | 规约 | `sum mean max min`（含 `IntArrayRef dims, bool keepdim`） | CPU + CUDA |
 
-**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）、matmul/mm/bmm/addmm（§8.5.A ✅）、rand/随机数引擎（§8.5.C ✅）、DLPack（§8.5.D ✅）、CUDA 缓存分配器（§8.5.E ✅）。**留期 6（见 §8.6）**：一元/二元数学算子扩展（`abs/sqrt/exp/...`、`pow/clamp/where/...`）、规约/累积扩展（`prod/argmin/argmax/cumsum/var/std/...`）、构造/拼接（`cat/stack/split/repeat/linspace/...`）、索引增强（`Ellipsis/NewAxis/index_add_/scatter_/gather_/nonzero()`）、BFloat16 matmul、Python 绑定（pybind11）。
+**已实现（期 5）**：indexing（高级索引）、Half/BFloat16（§8.5.B ✅）、matmul/mm/bmm/addmm（§8.5.A ✅）、rand/随机数引擎（§8.5.C ✅）、DLPack（§8.5.D ✅）、CUDA 缓存分配器（§8.5.E ✅）。**期 6（见 §8.6）进行中**：一元/二元数学算子扩展（§8.6.A ✅）、规约/累积扩展（§8.6.B ✅）、构造/拼接（§8.6.C ✅）已完成；**仍未实现**：索引增强（§8.6.D `Ellipsis/NewAxis/index_add_/scatter_/gather_/nonzero()`）、BFloat16 matmul（§8.6.E）、Python 绑定（§8.6.F pybind11）。
 
 ---
 
@@ -886,13 +886,15 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 ### 期 6：扩展算子与 Python 绑定（可选 / 后续）
 
-> 期 6 汇总期 5 各子项里显式「留后续」的增强（见 §8.5.A/B/E 与「索引子项实现说明」的非目标清单）以及 §5.3 首期算子清单之外、PyTorch/NumPy 用户预期可用的常规算子。与期 5 同样**各子项相互独立、可单独交付**。打勾的为已完成。源码核对（`grep` 确认）写入本计划时全部未实现。
+> 期 6 汇总期 5 各子项里显式「留后续」的增强（见 §8.5.A/B/E 与「索引子项实现说明」的非目标清单）以及 §5.3 首期算子清单之外、PyTorch/NumPy 用户预期可用的常规算子。与期 5 同样**各子项相互独立、可单独交付**。打勾的为已完成（源码核对，2026-07）。
+>
+> **进度**：6 项中已完成 3 项（**§8.6.A / §8.6.B / §8.6.C**，commit `35d6530`/`20d0a92`/`d18ad82`）；**§8.6.D / §8.6.E / §8.6.F 仍未实现**，是期 6 的剩余工作。
 >
 > 子项优先级（依赖序）：**§8.6.A 数学算子**（无新依赖，是其余算子的基础）→ **§8.6.C 构造/拼接**（依赖现有 view/expand 机制）→ **§8.6.B 规约/累积**（依赖 §8.6.A 的 `where`/`maximum`）→ **§8.6.D 索引增强**（独立）→ **§8.6.E matmul 扩展**（独立）→ **§8.6.F Python 绑定**（依赖前面所有子项的算子都暴露成 C++ API）。
 
-- [ ] 一元/二元数学算子扩展（§8.6.A）—— `abs/sqrt/exp/log/rsqrt/sin/cos/tanh/sigmoid/reciprocal/floor/ceil/round`、`pow/fmod/remainder/maximum/minimum/clamp/where/logical_*/bitwise_*`
-- [ ] 规约与累积扩展（§8.6.B）—— `prod/argmin/argmax/cumsum/cumprod/var/std/norm/all/any/count_nonzero`
-- [ ] 张量构造与拼接（§8.6.C）—— `cat/stack/split/chunk/repeat/tile/linspace/logspace`
+- [x] 一元/二元数学算子扩展（§8.6.A）✅ —— `abs/sqrt/exp/log/rsqrt/sin/cos/tanh/sigmoid/reciprocal/floor/ceil/round`、`pow/fmod/remainder/maximum/minimum/clamp/where/logical_*/bitwise_*`
+- [x] 规约与累积扩展（§8.6.B）✅ —— `prod/argmin/argmax/cumsum/cumprod/var/std/norm/all/any/count_nonzero`
+- [x] 张量构造与拼接（§8.6.C）✅ —— `cat/stack/split/chunk/repeat/tile/linspace/logspace`
 - [ ] 索引增强（§8.6.D）—— `Ellipsis`（`...`）/`NewAxis`（`None` 独立键）、`index_add_`（原子累积）、`scatter_`/`gather_`/`index_fill_`/`index_copy_`、公共 `nonzero()`
 - [ ] matmul 扩展（§8.6.E）—— BFloat16 matmul（cuBLAS `CUBLAS_COMPUTE_32F_FAST_16BF` 或转 Float 累加）
 - [ ] Python 绑定（§8.6.F，从 §8.5.F 移入）—— pybind11，`import ztensor` + DLPack 互操作

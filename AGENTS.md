@@ -22,7 +22,7 @@ architecture, API contracts, and the phase plan. If implementation and
 DESIGN.md ever conflict, DESIGN.md wins (update it deliberately if a decision
 changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 
-## Current status (phase 5: indexing done)
+## Current status (phase 6: operator extensions in progress)
 
 | Phase | Status | Delivers |
 |---|---|---|
@@ -31,6 +31,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
 | 5. Polish | 🔶 almost done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); rand (§8.5.C, ✅ done — Philox); DLPack (§8.5.D, ✅ done); MemoryManagerCached (§8.5.E, ✅ done — four-tier cache allocator + multi-stream infra); **still open**: Python bindings (§8.5.F, pybind11) |
+| 6. Operator extensions | 🔶 in progress | §8.6.A unary/binary math (✅ done, `35d6530`); §8.6.B reduction/accumulation (✅ done, `20d0a92`); §8.6.C construction/concat (✅ done, `d18ad82`); **still open**: §8.6.D index enhancements (`Ellipsis`/`NewAxis`/`index_add_`/`scatter_`/`gather`/`nonzero`), §8.6.E BFloat16 matmul (`check_matmul_dtype` still rejects BF16), §8.6.F Python bindings (pybind11, no `python/` dir yet). See DESIGN.md §8.6 for the per-sub-item plan. |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.
