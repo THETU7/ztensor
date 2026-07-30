@@ -913,14 +913,14 @@ TEST(CudaScan, CumSum2D) {
 // ===========================================================================
 // §8.6.C — construction / concatenation on CUDA
 //
-// NOTE on tensor sizes: these tests deliberately use tensors larger than the
-// slab allocator's 256 KiB ceiling (N >= 65536 floats). The current GPU slab
-// pool (§8.5.E) mis-aliases concurrent small allocations in some sequences,
-// which corrupts the source storage during a D2D copy_ — a pre-existing backend
-// bug unrelated to cat/stack itself. Staying above the slab tier routes
-// allocations through cudaMallocAsync / direct cudaMalloc, which is correct.
-// Tracked separately; the small-tensor CUDA path is exercised by the CPU
-// suite (test_construct.cpp) and by the cross-device check below.
+// Tensor sizes here are >= 65536 floats (above the slab allocator's 256 KiB
+// ceiling), so allocations route through the bucketed/async tiers. These
+// cases read the result back via `auto x_cpu = x.cpu(); const auto* p =
+// x_cpu.data_ptr<float>();` — `.cpu()` returns a NEW tensor (a D2H copy), so
+// the copy must outlive the `data_ptr` reads (binding it to a named local),
+// else the pointer dangles. The H2D/D2H copies complete before returning
+// (MemoryManagerCUDA.cpp sync contract), so the read-back is fully populated.
+// The cross-device mismatch check is at the end of the block.
 // ===========================================================================
 namespace {
 // 70000 floats = 280000 B > 256 KiB slab ceiling.
@@ -939,7 +939,8 @@ TEST(CudaConstruct, Cat) {
     auto c = zt::cat({a, b}, 0);
     EXPECT_TRUE(c.is_cuda());
     ASSERT_EQ(c.size(0), 2 * kCudaN);
-    const auto* p = c.cpu().data_ptr<float>();
+    auto c_cpu = c.cpu();  // keep the CPU copy alive across the reads below
+    const auto* p = c_cpu.data_ptr<float>();
     EXPECT_FLOAT_EQ(p[0], 0.0f);
     EXPECT_FLOAT_EQ(p[kCudaN - 1], static_cast<float>(kCudaN - 1));
     EXPECT_FLOAT_EQ(p[kCudaN], static_cast<float>(kCudaN));
@@ -956,7 +957,8 @@ TEST(CudaConstruct, Stack) {
     ASSERT_EQ(c.dim(), 2);
     ASSERT_EQ(c.size(0), 2);
     ASSERT_EQ(c.size(1), kCudaN);
-    const auto* p = c.cpu().data_ptr<float>();
+    auto c_cpu = c.cpu();  // keep the CPU copy alive across the reads below
+    const auto* p = c_cpu.data_ptr<float>();
     EXPECT_FLOAT_EQ(p[0], 0.0f);       // a[0]
     EXPECT_FLOAT_EQ(p[kCudaN], 7.0f);  // b[0]
     EXPECT_FLOAT_EQ(p[2 * kCudaN - 1], 7.0f);
@@ -991,7 +993,8 @@ TEST(CudaConstruct, Linspace) {
         0.0, 1.0, kCudaN, zt::TensorOptions().device(zt::Device("cuda:0")));
     EXPECT_TRUE(v.is_cuda());
     ASSERT_EQ(v.size(0), kCudaN);
-    const auto* p = v.cpu().data_ptr<float>();
+    auto v_cpu = v.cpu();  // keep the CPU copy alive across the reads below
+    const auto* p = v_cpu.data_ptr<float>();
     EXPECT_FLOAT_EQ(p[0], 0.0f);
     EXPECT_FLOAT_EQ(p[kCudaN - 1], 1.0f);
     // midpoint sanity (exact value is (kCudaN/2)/(kCudaN-1)).
@@ -1003,7 +1006,8 @@ TEST(CudaConstruct, Repeat) {
     auto r = a.repeat({2});
     EXPECT_TRUE(r.is_cuda());
     ASSERT_EQ(r.size(0), 2 * kCudaN);
-    const auto* p = r.cpu().data_ptr<float>();
+    auto r_cpu = r.cpu();  // keep the CPU copy alive across the reads below
+    const auto* p = r_cpu.data_ptr<float>();
     EXPECT_FLOAT_EQ(p[0], 3.0f);
     EXPECT_FLOAT_EQ(p[2 * kCudaN - 1], 3.0f);
 }

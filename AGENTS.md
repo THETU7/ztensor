@@ -330,20 +330,36 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
   goes through `bridgeStreams(from, to)` (pooled `cudaEventDisableTiming` edge
   → `cudaStreamWaitEvent`, host-sync fallback), never a raw reuse — same-stream
   reuse is the only fast path.
-- **KNOWN BUG — slab/bucketed pool aliases concurrent small allocations**: when
-  several small CUDA tensors (≤256 KiB, the slab tier; also seen in the
-  bucketed tier) coexist and a D2D `copy_` runs between them, the pool hands
-  out overlapping storage and the **source** tensor's data gets corrupted (D2D
-  `cudaMemcpyAsync` writes through an aliased pointer). Reproduced minimally:
-  `auto out = zeros({4,2}).cuda(); auto a = arange(0,4).reshape({2,2}).cuda();
-  out.narrow(0,0,2).copy_(a);` — afterwards `a.cpu()` reads denormal garbage
-  and `out` is unchanged. `ZT_DISABLE_CUDA_CACHE=1` (direct `cudaMalloc`, no
-  pool) makes it disappear, so the root cause is in `CudaMemoryPool` /
-  `GPUSlabAllocator` / `SizeBucketedPool` aliasing, **not** in `copy_`/`cat`.
-  This was uncovered wiring up §8.6.C `cat` (correct on CPU; the CUDA failure
-  is this bug). Workaround in tests: use tensors >256 KiB so allocations route
-  past the slab tier, or set `ZT_DISABLE_CUDA_CACHE=1`. Fix is tracked
-  separately (do **not** paper over it in op code — fix the pool).
+- **CUDA copy synchronization contract** (was previously mis-documented here as
+  a "KNOWN BUG — slab/bucketed pool aliases"; that bug did **not** exist — the
+  repro was a use-after-free in the test's `read_back` helper, see the
+  `.cpu()`-lifetime note below). The actual contract, which mirrors PyTorch
+  (`aten/src/ATen/native/cuda/Copy.cu` + `c10/cuda/CUDAFunctions.h`
+  `memcpy_and_sync`) and LichtFeld-Studio's `Tensor::to(Device)`:
+  - **H2D / D2H synchronize before returning** (`MemoryManagerCUDA.cpp`:
+    `cudaMemcpyAsync` + `cudaStreamSynchronize`). This is load-bearing for host
+    buffer lifetime — the factory path `t.to(dst_device)`
+    (`TensorFactories.cpp`, arange/linspace/eye/...) returns `t.to(cuda)`,
+    where the CPU source `t` dies at the return statement; only the
+    synchronized H2D keeps that safe.
+  - **D2D is async / stream-ordered** with **no** host sync. Same-device
+    ordering comes from CUDA stream ordering; cross-stream reuse is serialized
+    by the caching allocator's `bridgeStreams` / `record_stream` (event
+    barriers), not by a host sync here. Do **not** add a `cudaStreamSynchronize`
+    to `CUDA_MemcpyD2D` — it would serialize D2D chains (e.g. `cat`'s internal
+    `narrow().copy_()` loop) for no correctness benefit.
+- **`.cpu()` returns a NEW tensor (lifetime rule for test code)**:
+  `Tensor::cpu()` / `.cuda()` are **not** in-place — they return a fresh
+  tensor (a D2H/H2D copy), exactly like PyTorch's `Tensor::cpu()`
+  (`TensorBody.h:333`). So `t.cpu().data_ptr<T>()` is a **use-after-free**: the
+  temporary dies at the semicolon and the pointer dangles. When reading a CUDA
+  tensor back to host in tests, bind the copy to a named local first
+  (`auto h = t.cpu(); const float* p = h.data_ptr<float>();`). The inline form
+  `EXPECT_EQ(x.cpu().data_ptr<T>()[i], v)` is safe (the temp lives to the end
+  of the full expression); only `const auto* p = x.cpu().data_ptr<T>();`
+  followed by separate-statement `p[...]` reads is a UAF. The H2D/D2H sync
+  above is what makes the returned temp fully populated at construction, so
+  its lifetime is the only thing the caller must manage.
 
 ## Testing
 
