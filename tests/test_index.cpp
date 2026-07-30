@@ -351,3 +351,368 @@ TEST_F(IndexTest, IndexPutValueShapeMismatchThrows) {
     EXPECT_THROW(b.index_put_({zt::TensorKey::Tensor(idx)}, vals),
                  std::runtime_error);
 }
+
+// ===========================================================================
+// §8.6.D — index enhancements: Ellipsis, NewAxis, index_add_, scatter_/
+// scatter_add_, gather, index_fill_/index_copy_, masked_fill_/masked_select,
+// nonzero/argwhere. CPU coverage (the CUDA build runs the same suite plus
+// device-specific cases in test_cuda.cpp).
+// ===========================================================================
+
+// ── Ellipsis (...) expands to full slices covering unlisted dims ──────────
+TEST_F(IndexTest, EllipsisTrailingColumn) {
+    auto r = a.index({zt::Ellipsis, zt::Index(0)});  // a[..., 0] == a[:, 0]
+    ASSERT_EQ(r.dim(), 1);
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_FALSE(r.is_contiguous());  // strided column view
+    auto c = r.contiguous();
+    const auto* p = c.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 3);
+}
+
+TEST_F(IndexTest, EllipsisLeadingOn3D) {
+    auto t = zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3, 4});
+    auto r =
+        t.index({zt::Index(0), zt::Ellipsis, zt::Index(1)});  // t[0, ..., 1]
+    ASSERT_EQ(r.dim(), 1);
+    EXPECT_EQ(r.size(0), 3);  // t[0, :, 1] -> {3}
+    auto c = r.contiguous();  // strided view -> materialize for flat read
+    const auto* p = c.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 1);  // 0*12 + 0*4 + 1
+    EXPECT_EQ(p[1], 5);  // 0*12 + 1*4 + 1
+    EXPECT_EQ(p[2], 9);  // 0*12 + 2*4 + 1
+}
+
+TEST_F(IndexTest, EllipsisMiddleFillsOneAxis) {
+    auto t = zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3, 4});
+    // consumed=2 (two Index keys), ndim=3 -> ellipsis fills 1 axis.
+    auto r = t.index({zt::Ellipsis, zt::Index(0), zt::Index(1)});  // t[:, 0, 1]
+    ASSERT_EQ(r.dim(), 1);
+    EXPECT_EQ(r.size(0), 2);
+    auto c = r.contiguous();  // strided view -> materialize for flat read
+    const auto* p = c.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 1);   // 0*12 + 1
+    EXPECT_EQ(p[1], 13);  // 1*12 + 1
+}
+
+TEST_F(IndexTest, EllipsisRedundantIsFullSlice) {
+    // An ellipsis with no unlisted dims expands to zero slices (no-op marker).
+    auto r = a.index({zt::Slice(0, 2), zt::Ellipsis});
+    ASSERT_EQ(r.dim(), 2);
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.size(1), 3);
+}
+
+TEST_F(IndexTest, TwoEllipsesThrow) {
+    EXPECT_THROW(a.index({zt::Ellipsis, zt::Ellipsis}), std::runtime_error);
+}
+
+// ── NewAxis (None) inserts a size-1 dimension (unsqueeze) ─────────────────
+TEST_F(IndexTest, NewAxisLeading) {
+    auto r = a.index({zt::NewAxis});  // a[None] -> {1,2,3}
+    ASSERT_EQ(r.dim(), 3);
+    EXPECT_EQ(r.size(0), 1);
+    EXPECT_EQ(r.size(1), 2);
+    EXPECT_EQ(r.size(2), 3);
+    EXPECT_EQ(r.data_ptr<int32_t>(), a.data_ptr<int32_t>());  // zero-copy
+}
+
+TEST_F(IndexTest, NewAxisMiddle) {
+    auto r = a.index({zt::Slice(zt::None, zt::None, zt::None), zt::NewAxis});
+    ASSERT_EQ(r.dim(), 3);  // a[:, None] -> {2,1,3}
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.size(1), 1);
+    EXPECT_EQ(r.size(2), 3);
+}
+
+TEST_F(IndexTest, NewAxisAfterEllipsis) {
+    auto r = a.index({zt::Ellipsis, zt::NewAxis});  // a[..., None] -> {2,3,1}
+    ASSERT_EQ(r.dim(), 3);
+    EXPECT_EQ(r.size(0), 2);
+    EXPECT_EQ(r.size(1), 3);
+    EXPECT_EQ(r.size(2), 1);
+}
+
+TEST_F(IndexTest, NewAxisMultiple) {
+    auto r = a.index({zt::NewAxis, zt::NewAxis});  // {1,1,2,3}
+    ASSERT_EQ(r.dim(), 4);
+    EXPECT_EQ(r.size(0), 1);
+    EXPECT_EQ(r.size(1), 1);
+    EXPECT_EQ(r.size(2), 2);
+    EXPECT_EQ(r.size(3), 3);
+}
+
+// ── index_add_: basic (slice) path and advanced (Tensor) accumulation ─────
+TEST_F(IndexTest, IndexAddBasicSlice) {
+    auto b = zt::full({4}, zt::Scalar(1), zt::dtype(zt::kInt));  // [1,1,1,1]
+    std::vector<int32_t> v{10, 20};
+    auto vals = zt::from_blob(v.data(), {2}, zt::dtype(zt::kInt));
+    b.index_add_({zt::Slice(1, 3)}, vals);  // b[1:3] += [10,20]
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 1);
+    EXPECT_EQ(p[1], 11);
+    EXPECT_EQ(p[2], 21);
+    EXPECT_EQ(p[3], 1);
+}
+
+TEST_F(IndexTest, IndexAddAdvancedAccumulatesDuplicates) {
+    // Duplicate target index 0 must SUM (atomic/serial accumulation), unlike
+    // index_put_'s last-writer-wins.
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{10, 20, 30};
+    auto vals = zt::from_blob(v.data(), {3}, zt::dtype(zt::kInt));
+    auto b = zt::zeros({2}, zt::dtype(zt::kInt));
+    b.index_add_({zt::TensorKey::Tensor(idx)}, vals);
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 30);  // 10 + 20
+    EXPECT_EQ(p[1], 30);
+}
+
+TEST_F(IndexTest, IndexAddRejectsBoolDtype) {
+    auto b = zt::zeros({2}, zt::dtype(zt::kBool));
+    std::vector<int64_t> sel{0, 1};
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    auto vals = zt::zeros({2}, zt::dtype(zt::kBool));
+    EXPECT_THROW(b.index_add_({zt::TensorKey::Tensor(idx)}, vals),
+                 std::runtime_error);
+}
+
+// ── scatter_ / scatter_add_ / gather (dim + int64 index form) ─────────────
+TEST(IndexEnh, ScatterOverwrite1D) {
+    auto dst = zt::zeros({4}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 2, 2};  // duplicate target 2
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{7, 8, 9};
+    auto src = zt::from_blob(v.data(), {3}, zt::dtype(zt::kInt));
+    dst.scatter_(0, idx, src);
+    const auto* p = dst.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 7);
+    EXPECT_TRUE(p[2] == 8 ||
+                p[2] == 9);  // duplicate -> one value, order unspecified
+    EXPECT_NE(p[2], 17);     // never accumulated
+    EXPECT_EQ(p[1], 0);
+    EXPECT_EQ(p[3], 0);
+}
+
+TEST(IndexEnh, ScatterScalarOverload) {
+    auto dst = zt::zeros({3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 2};
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    dst.scatter_(0, idx, zt::Scalar(5));
+    const auto* p = dst.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 5);
+    EXPECT_EQ(p[1], 0);
+    EXPECT_EQ(p[2], 5);
+}
+
+TEST(IndexEnh, ScatterAddAccumulates) {
+    auto dst = zt::zeros({3}, zt::dtype(zt::kFloat));
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong));
+    std::vector<float> v{1.F, 2.F, 4.F};
+    auto src = zt::from_blob(v.data(), {3}, zt::dtype(zt::kFloat));
+    dst.scatter_add_(0, idx, src);
+    const auto* p = dst.data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 3.F);  // 1 + 2
+    EXPECT_FLOAT_EQ(p[1], 4.F);
+    EXPECT_FLOAT_EQ(p[2], 0.F);
+}
+
+TEST(IndexEnh, Scatter2DAlongDim1) {
+    auto dst = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{
+        2, 0, 1, 2};  // row0 -> cols 2,0 ; row1 -> cols 1,2
+    auto idx = zt::from_blob(sel.data(), {2, 2}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{10, 20, 30, 40};
+    auto src = zt::from_blob(v.data(), {2, 2}, zt::dtype(zt::kInt));
+    dst.scatter_(1, idx, src);
+    const auto* p = dst.data_ptr<int32_t>();
+    EXPECT_EQ(p[0 * 3 + 0], 20);  // dst[0,0]
+    EXPECT_EQ(p[0 * 3 + 2], 10);  // dst[0,2]
+    EXPECT_EQ(p[1 * 3 + 1], 30);  // dst[1,1]
+    EXPECT_EQ(p[1 * 3 + 2], 40);  // dst[1,2]
+    EXPECT_EQ(p[0 * 3 + 1], 0);   // untouched
+    EXPECT_EQ(p[1 * 3 + 0], 0);
+}
+
+TEST(IndexEnh, Gather1D) {
+    std::vector<int32_t> v{10, 20, 30, 40};
+    auto src = zt::from_blob(v.data(), {4}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{3, 1, 0};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong));
+    auto r = src.gather(0, idx);
+    ASSERT_EQ(r.dim(), 1);
+    EXPECT_EQ(r.size(0), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 40);
+    EXPECT_EQ(p[1], 20);
+    EXPECT_EQ(p[2], 10);
+}
+
+TEST(IndexEnh, Gather2DAlongDim1) {
+    auto src = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+    std::vector<int64_t> sel{2, 0, 1, 2};
+    auto idx = zt::from_blob(sel.data(), {2, 2}, zt::dtype(zt::kLong));
+    auto r = src.gather(1, idx);
+    ASSERT_EQ(r.dim(), 2);
+    ASSERT_EQ(r.size(0), 2);
+    ASSERT_EQ(r.size(1), 2);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 2);  // src[0,2]
+    EXPECT_EQ(p[1], 0);  // src[0,0]
+    EXPECT_EQ(p[2], 4);  // src[1,1]
+    EXPECT_EQ(p[3], 5);  // src[1,2]
+}
+
+TEST(IndexEnh, GatherScatterRoundtrip) {
+    // gather then scatter back into a zero tensor reconstructs the source.
+    auto src = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kInt)).reshape({3, 4});
+    // Each row reverses its columns: {3,2,1,0} repeated across 3 rows.
+    std::vector<int64_t> sel{3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0};
+    auto idx = zt::from_blob(sel.data(), {3, 4}, zt::dtype(zt::kLong)).clone();
+    auto gathered = src.gather(1, idx);
+    auto dst = zt::zeros({3, 4}, zt::dtype(zt::kInt));
+    dst.scatter_(1, idx, gathered);
+    for (int i = 0; i < 12; ++i) {
+        EXPECT_EQ(dst.data_ptr<int32_t>()[i], src.data_ptr<int32_t>()[i]);
+    }
+}
+
+// ── index_fill_ / index_copy_ (forwarded to index_put_) ───────────────────
+TEST(IndexEnh, IndexFillScalarAdvanced) {
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 1};
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    b.index_fill_({zt::TensorKey::Tensor(idx)}, zt::Scalar(9));
+    const auto* p = b.data_ptr<int32_t>();
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(p[i], 9);
+    }
+}
+
+TEST(IndexEnh, IndexFillTensorBasic) {
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    auto val = zt::full({}, zt::Scalar(7), zt::dtype(zt::kInt));  // 0-d fill
+    b.index_fill_({zt::Slice(0, 1)}, val);  // row 0 filled with 7
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 7);
+    EXPECT_EQ(p[1], 7);
+    EXPECT_EQ(p[2], 7);
+    EXPECT_EQ(p[3], 0);  // row 1 untouched
+    EXPECT_EQ(p[4], 0);
+    EXPECT_EQ(p[5], 0);
+}
+
+TEST(IndexEnh, IndexCopyAdvanced) {
+    auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{1};
+    auto idx = zt::from_blob(sel.data(), {1}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{7, 8, 9};
+    auto src = zt::from_blob(v.data(), {1, 3}, zt::dtype(zt::kInt));
+    b.index_copy_({zt::TensorKey::Tensor(idx)}, src);
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[3], 7);  // b[1] = [7,8,9]
+    EXPECT_EQ(p[4], 8);
+    EXPECT_EQ(p[5], 9);
+    EXPECT_EQ(p[0], 0);  // b[0] untouched
+}
+
+// ── masked_fill_ / masked_select (bool mask) ──────────────────────────────
+TEST(IndexEnh, MaskedFillScalar) {
+    auto b = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+    std::vector<uint8_t> m{1, 0, 1, 0, 1, 0};  // true where index is even
+    auto mask = zt::from_blob(m.data(), {2, 3}, zt::dtype(zt::kBool));
+    b.masked_fill_(mask, zt::Scalar(-1));
+    const auto* p = b.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], -1);  // 0 even -> filled
+    EXPECT_EQ(p[1], 1);
+    EXPECT_EQ(p[2], -1);  // 2 even
+    EXPECT_EQ(p[3], 3);
+    EXPECT_EQ(p[4], -1);  // 4 even
+    EXPECT_EQ(p[5], 5);
+}
+
+TEST(IndexEnh, MaskedSelect) {
+    auto b = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+    std::vector<uint8_t> m{1, 0, 1, 0, 1, 0};
+    auto mask = zt::from_blob(m.data(), {2, 3}, zt::dtype(zt::kBool));
+    auto r = b.masked_select(mask);
+    ASSERT_EQ(r.dim(), 1);
+    ASSERT_EQ(r.numel(), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 2);
+    EXPECT_EQ(p[2], 4);
+}
+
+TEST(IndexEnh, MaskedSelectBroadcastsMask) {
+    // A 1-D mask broadcasts across the leading axis of a 2-D tensor.
+    auto b = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+    std::vector<uint8_t> m{0, 1, 0};  // select column 1 of every row
+    auto mask = zt::from_blob(m.data(), {3}, zt::dtype(zt::kBool));
+    auto r = b.masked_select(mask);
+    ASSERT_EQ(r.numel(), 2);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 1);
+    EXPECT_EQ(p[1], 4);
+}
+
+// ── nonzero / argwhere ────────────────────────────────────────────────────
+TEST(IndexEnh, Nonzero1D) {
+    std::vector<int32_t> v{0, 3, 0, 5, 0};
+    auto t = zt::from_blob(v.data(), {5}, zt::dtype(zt::kInt));
+    auto r = t.nonzero();
+    ASSERT_EQ(r.dim(), 2);
+    ASSERT_EQ(r.size(0), 2);  // two nonzero
+    ASSERT_EQ(r.size(1), 1);
+    const auto* p = r.data_ptr<int64_t>();
+    EXPECT_EQ(p[0], 1);
+    EXPECT_EQ(p[1], 3);
+}
+
+TEST(IndexEnh, Nonzero2D) {
+    std::vector<int32_t> v{0, 1, 0, 2, 0, 3};  // [[0,1,0],[2,0,3]]
+    auto t = zt::from_blob(v.data(), {2, 3}, zt::dtype(zt::kInt));
+    auto r = t.nonzero();
+    ASSERT_EQ(r.dim(), 2);
+    ASSERT_EQ(r.size(0), 3);  // (0,1),(1,0),(1,2)
+    ASSERT_EQ(r.size(1), 2);
+    const auto* p = r.data_ptr<int64_t>();
+    EXPECT_EQ(p[0], 0);
+    EXPECT_EQ(p[1], 1);
+    EXPECT_EQ(p[2], 1);
+    EXPECT_EQ(p[3], 0);
+    EXPECT_EQ(p[4], 1);
+    EXPECT_EQ(p[5], 2);
+}
+
+TEST(IndexEnh, NonzeroEmpty) {
+    auto t = zt::zeros({2, 3}, zt::dtype(zt::kInt));
+    auto r = t.nonzero();
+    ASSERT_EQ(r.dim(), 2);
+    EXPECT_EQ(r.size(0), 0);  // {0, ndim}
+    EXPECT_EQ(r.size(1), 2);
+}
+
+TEST(IndexEnh, NonzeroBoolInput) {
+    std::vector<uint8_t> v{0, 1, 1, 0};
+    auto t = zt::from_blob(v.data(), {4}, zt::dtype(zt::kBool));
+    auto r = t.nonzero();
+    ASSERT_EQ(r.size(0), 2);
+    const auto* p = r.data_ptr<int64_t>();
+    EXPECT_EQ(p[0], 1);
+    EXPECT_EQ(p[1], 2);
+}
+
+TEST(IndexEnh, NonzeroArgwhereFreeFunctions) {
+    std::vector<int32_t> v{0, 7, 0};
+    auto t = zt::from_blob(v.data(), {3}, zt::dtype(zt::kInt));
+    auto a = zt::nonzero(t);
+    auto b = zt::argwhere(t);
+    ASSERT_EQ(a.size(0), 1);
+    ASSERT_EQ(b.size(0), 1);
+    EXPECT_EQ(a.data_ptr<int64_t>()[0], 1);
+    EXPECT_EQ(b.data_ptr<int64_t>()[0], 1);
+}

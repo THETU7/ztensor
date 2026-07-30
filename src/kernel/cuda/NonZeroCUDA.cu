@@ -89,14 +89,16 @@ std::vector<Tensor> NonZeroCUDA(const Tensor& mask) {
             hcoord_strides[static_cast<std::size_t>(i + 1)] *
             shape[static_cast<std::size_t>(i + 1)];
     }
+    // coord_strides_t is a 1-D Long tensor of shape {ndim} whose VALUES are the
+    // row-major strides. (Earlier this passed hcoord_strides itself as the
+    // empty() shape, which for ndim>=2 created a wrong-shaped buffer and broke
+    // the copy_; the 1-D case passed only by accident.)
+    const int64_t ndim_l = static_cast<int64_t>(hcoord_strides.size());
     Tensor coord_strides_t(
-        Tensor::ShapeVector{static_cast<int64_t>(hcoord_strides.size())},
-        ScalarType::Long,
-        device);
+        Tensor::ShapeVector{ndim_l}, ScalarType::Long, device);
     {
         Tensor h =
-            zt::empty(IntArrayRef(hcoord_strides.data(), hcoord_strides.size()),
-                      zt::dtype(ScalarType::Long));
+            zt::empty(IntArrayRef(&ndim_l, 1), zt::dtype(ScalarType::Long));
         for (std::size_t i = 0; i < hcoord_strides.size(); ++i) {
             h.data_ptr<int64_t>()[i] = hcoord_strides[i];
         }

@@ -381,6 +381,42 @@ public:
     Tensor operator[](const SliceSpec& s) const;
     Tensor operator[](const Tensor& idx) const;
 
+    // ── §8.6.D index enhancements ──────────────────────────────────────────
+    // Accumulating scatter (TensorKey form): `self[keys] += value`. Duplicate
+    // indices sum (atomic on CUDA, serial on CPU) — unlike index_put_'s
+    // last-writer-wins. Dtype scope: Float/Double/Int32/Int64 (native
+    // atomicAdd on CUDA); other dtypes throw.
+    Tensor& index_add_(const std::vector<TensorKey>& keys, const Tensor& value);
+
+    // Dim-based scatter: `self[..., index[i], ...] = src[i]` along `dim`.
+    // `index` and `src` share a shape; `self` matches except along `dim`.
+    // scatter_ overwrites (last-writer-wins on duplicates); scatter_add_
+    // accumulates (atomic). Out-of-range indices throw (PyTorch parity).
+    Tensor& scatter_(int64_t dim, const Tensor& index, const Tensor& src);
+    Tensor& scatter_(int64_t dim, const Tensor& index, Scalar value);
+    Tensor& scatter_add_(int64_t dim, const Tensor& index, const Tensor& src);
+
+    // Dim-based gather (inverse of scatter): out[i] = src[..., index[i], ...]
+    // along `dim`. `out` and `index` share a shape; `src` matches except along
+    // `dim`.
+    Tensor gather(int64_t dim, const Tensor& index) const;
+
+    // TensorKey-form write helpers (thin wrappers over index_put_).
+    Tensor& index_fill_(const std::vector<TensorKey>& keys, Scalar value);
+    Tensor& index_fill_(const std::vector<TensorKey>& keys,
+                        const Tensor& value);
+    Tensor& index_copy_(const std::vector<TensorKey>& keys,
+                        const Tensor& value);
+
+    // Boolean-mask write/select. `mask` broadcasts to this tensor's shape.
+    Tensor& masked_fill_(const Tensor& mask, Scalar value);
+    Tensor masked_select(const Tensor& mask) const;
+
+    // Coordinates of every non-zero (true) element, packed as a {num_true,
+    // ndim} int64 tensor (PyTorch nonzero). Non-Bool inputs are taken as
+    // "!= 0". An empty result has shape {0, ndim}.
+    Tensor nonzero() const;
+
     // ── reductions ─────────────────────────────────────────────────────────
     // Full reduction (all axes) collapses to a 0-d scalar; the `dims` overloads
     // reduce specific axes. keepdim keeps reduced axes as size 1. Output dtype:
@@ -618,5 +654,10 @@ inline Tensor pow(const Tensor& a, Scalar b) { return a.pow(b); }
 // pow(Scalar, Tensor): construct a 0-d tensor for the base so
 // `pow(3.0, t)` correctly computes 3^t (not t^3).
 Tensor pow(Scalar a, const Tensor& b);  // defined in Tensor.cpp
+
+// Free function form of nonzero (§8.6.D): identical to Tensor::nonzero().
+inline Tensor nonzero(const Tensor& self) { return self.nonzero(); }
+// argwhere is an alias for nonzero (PyTorch parity).
+inline Tensor argwhere(const Tensor& condition) { return condition.nonzero(); }
 
 }  // namespace zt

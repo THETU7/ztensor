@@ -57,6 +57,8 @@ set(_zt_sources
     kernel/cpu/IndexCPU.cpp
     kernel/NonZero.cpp
     kernel/cpu/NonZeroCPU.cpp
+    kernel/Scatter.cpp
+    kernel/cpu/ScatterCPU.cpp
     kernel/MatMul.cpp
     kernel/cpu/MatMulCPU.cpp
     kernel/Rand.cpp
@@ -90,6 +92,7 @@ if(BUILD_CUDA_MODULE)
         kernel/cuda/ScanCUDA.cu
         kernel/cuda/IndexCUDA.cu
         kernel/cuda/NonZeroCUDA.cu
+        kernel/cuda/ScatterCUDA.cu
         kernel/cuda/MatMulCUDA.cu
         kernel/cuda/RandCUDA.cu
     )

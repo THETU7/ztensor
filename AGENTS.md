@@ -31,7 +31,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, `CUDAUtils` (`CUDAScopedDevice`/stream/check macros), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
 | 5. Polish | 🔶 almost done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); rand (§8.5.C, ✅ done — Philox); DLPack (§8.5.D, ✅ done); MemoryManagerCached (§8.5.E, ✅ done — four-tier cache allocator + multi-stream infra); **still open**: Python bindings (§8.5.F, pybind11) |
-| 6. Operator extensions | 🔶 in progress | §8.6.A unary/binary math (✅ done, `35d6530`); §8.6.B reduction/accumulation (✅ done, `20d0a92`); §8.6.C construction/concat (✅ done, `d18ad82`); **still open**: §8.6.D index enhancements (`Ellipsis`/`NewAxis`/`index_add_`/`scatter_`/`gather`/`nonzero`), §8.6.E BFloat16 matmul (`check_matmul_dtype` still rejects BF16), §8.6.F Python bindings (pybind11, no `python/` dir yet). See DESIGN.md §8.6 for the per-sub-item plan. |
+| 6. Operator extensions | 🔶 in progress | §8.6.A unary/binary math (✅ done, `35d6530`); §8.6.B reduction/accumulation (✅ done, `20d0a92`); §8.6.C construction/concat (✅ done, `d18ad82`); §8.6.D index enhancements (✅ done — `Ellipsis`/`NewAxis`/`index_add_`/`scatter_`/`scatter_add_`/`gather`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`/`nonzero`/`argwhere`; new `kernel/Scatter` quartet; fixed `NonZeroCUDA` ndim≥2 shape bug); **still open**: §8.6.E BFloat16 matmul (`check_matmul_dtype` still rejects BF16), §8.6.F Python bindings (pybind11, no `python/` dir yet). See DESIGN.md §8.6 for the per-sub-item plan. |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.
@@ -120,8 +120,8 @@ src/core/AdvancedIndexing.{h,cpp}  AdvancedIndexPreprocessor + AdvancedIndexer (
 src/factory/          TensorFactories.cpp (empty/zeros/ones/full/eye/arange/from_blob/*_like)
 src/utility/          Log.cpp (spdlog facade)
 src/kernel/           op headers + device dispatchers (.h + .cpp)
-src/kernel/cpu/        CPU implementations (*CPU.cpp): Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero, MatMul, Rand
-src/kernel/cuda/       CUDA implementations (*CUDA.cu): Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero, MatMul, Rand
+src/kernel/cpu/        CPU implementations (*CPU.cpp): Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero, Scatter, MatMul, Rand
+src/kernel/cuda/       CUDA implementations (*CUDA.cu): Fill, BinaryEW, UnaryEW, Copy, Reduction, Index, NonZero, Scatter, MatMul, Rand
                        (MatMul §8.5.A — Eigen CPU / cuBLAS CUDA, NOT ParallelFor)
 cmake/ZtWarnings.cmake  -Wall -Wextra -Werror for CXX + NVCC; sanitizer + coverage flag sets
 cmake/ZtCoverage.cmake  `coverage` target: llvm-profdata merge + llvm-cov HTML/JSON/report

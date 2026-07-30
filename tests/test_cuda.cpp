@@ -740,6 +740,117 @@ TEST(CudaIndex, DuplicateIndicesNonAccumulating) {
     EXPECT_EQ(p[1 * 3 + 0], 30);  // single write -> 30
 }
 
+// ── §8.6.D index enhancements on CUDA (parity with the CPU suite) ──────────
+TEST(CudaIndex, EllipsisAndNewAxis) {
+    auto t = zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3, 4})
+                 .to(zt::Device("cuda:0"));
+    // t[0, ..., 1] -> {3} = [1,5,9] (strided view; materialize before flat
+    // read).
+    auto r =
+        t.index({zt::Index(0), zt::Ellipsis, zt::Index(1)}).contiguous().cpu();
+    ASSERT_EQ(r.size(0), 3);
+    const auto* p = r.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 1);
+    EXPECT_EQ(p[1], 5);
+    EXPECT_EQ(p[2], 9);
+
+    // t[..., None] -> {2,3,4,1}, still a view sharing storage.
+    auto e = t.index({zt::Ellipsis, zt::NewAxis});
+    ASSERT_EQ(e.dim(), 4);
+    EXPECT_EQ(e.size(3), 1);
+    EXPECT_TRUE(e.is_cuda());
+}
+
+TEST(CudaIndex, IndexAddAccumulates) {
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong)).cuda();
+    std::vector<int32_t> v{10, 20, 30};
+    auto vals = zt::from_blob(v.data(), {3}, zt::dtype(zt::kInt)).cuda();
+    auto b = zt::zeros({2}, zt::dtype(zt::kInt)).cuda();
+    b.index_add_({zt::TensorKey::Tensor(idx)}, vals);
+    auto bh = b.cpu();
+    const auto* p = bh.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], 30);  // 10 + 20 accumulated via atomicAdd
+    EXPECT_EQ(p[1], 30);
+}
+
+TEST(CudaIndex, ScatterAddAtomic) {
+    auto dst = zt::zeros({3}, zt::dtype(zt::kFloat)).cuda();
+    std::vector<int64_t> sel{0, 0, 1};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong)).cuda();
+    std::vector<float> v{1.F, 2.F, 4.F};
+    auto src = zt::from_blob(v.data(), {3}, zt::dtype(zt::kFloat)).cuda();
+    dst.scatter_add_(0, idx, src);
+    auto d = dst.cpu();
+    const auto* p = d.data_ptr<float>();
+    EXPECT_FLOAT_EQ(p[0], 3.F);  // atomic accumulation of duplicate index 0
+    EXPECT_FLOAT_EQ(p[1], 4.F);
+    EXPECT_FLOAT_EQ(p[2], 0.F);
+}
+
+TEST(CudaIndex, ScatterAndGather) {
+    auto dst = zt::zeros({4}, zt::dtype(zt::kInt)).cuda();
+    std::vector<int64_t> sel{3, 1, 0};
+    auto idx = zt::from_blob(sel.data(), {3}, zt::dtype(zt::kLong)).cuda();
+    std::vector<int32_t> v{10, 20, 30};
+    auto src = zt::from_blob(v.data(), {3}, zt::dtype(zt::kInt)).cuda();
+    dst.scatter_(0, idx, src);
+    auto dh = dst.cpu();
+    const auto* dp = dh.data_ptr<int32_t>();
+    EXPECT_EQ(dp[0], 30);
+    EXPECT_EQ(dp[1], 20);
+    EXPECT_EQ(dp[3], 10);
+
+    // gather round-trip recovers src order
+    auto g = dst.gather(0, idx).cpu();
+    const auto* gp = g.data_ptr<int32_t>();
+    EXPECT_EQ(gp[0], 10);
+    EXPECT_EQ(gp[1], 20);
+    EXPECT_EQ(gp[2], 30);
+}
+
+TEST(CudaIndex, MaskedSelect2D) {
+    std::vector<uint8_t> m{1, 0, 1, 0, 1, 0};  // true at even positions
+    auto mask = zt::from_blob(m.data(), {2, 3}, zt::dtype(zt::kBool)).cuda();
+    auto orig = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                    .reshape({2, 3})
+                    .to(zt::Device("cuda:0"));
+    auto sel = orig.masked_select(mask).cpu();
+    ASSERT_EQ(sel.numel(), 3);
+    const auto* sp = sel.data_ptr<int32_t>();
+    EXPECT_EQ(sp[0], 0);
+    EXPECT_EQ(sp[1], 2);
+    EXPECT_EQ(sp[2], 4);
+}
+
+TEST(CudaIndex, MaskedFill) {
+    std::vector<uint8_t> m{1, 0, 1, 0, 1, 0};
+    auto mask = zt::from_blob(m.data(), {2, 3}, zt::dtype(zt::kBool)).cuda();
+    auto b = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt))
+                 .reshape({2, 3})
+                 .to(zt::Device("cuda:0"));
+    b.masked_fill_(mask, zt::Scalar(-1));
+    auto bh = b.cpu();
+    const auto* p = bh.data_ptr<int32_t>();
+    EXPECT_EQ(p[0], -1);
+    EXPECT_EQ(p[1], 1);
+    EXPECT_EQ(p[4], -1);
+    EXPECT_EQ(p[5], 5);
+}
+
+TEST(CudaIndex, Nonzero) {
+    std::vector<int32_t> v{0, 3, 0, 5, 0};
+    auto t = zt::from_blob(v.data(), {5}, zt::dtype(zt::kInt)).cuda();
+    auto r = t.nonzero().cpu();
+    ASSERT_EQ(r.dim(), 2);
+    ASSERT_EQ(r.size(0), 2);
+    ASSERT_EQ(r.size(1), 1);
+    const auto* p = r.data_ptr<int64_t>();
+    EXPECT_EQ(p[0], 1);
+    EXPECT_EQ(p[1], 3);
+}
+
 // ── BFloat16 parity on CUDA: neg + min/max + copy-cast ────────────────────
 TEST(CudaBFloat16, Parity) {
     auto a =

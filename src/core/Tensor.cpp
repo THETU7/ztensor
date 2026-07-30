@@ -35,6 +35,7 @@
 #include "kernel/Rand.h"
 #include "kernel/Reduction.h"
 #include "kernel/Scan.h"
+#include "kernel/Scatter.h"
 #include "kernel/TernaryEW.h"
 #include "kernel/UnaryEW.h"
 
@@ -861,9 +862,9 @@ Tensor& Tensor::copy_(const Tensor& src, bool /*non_blocking*/) {
     ZT_CHECK(defined(), "copy_: destination is undefined");
     ZT_CHECK(src.defined(), "copy_: source is undefined");
     ZT_CHECK(shape_ == src.shape_,
-             "copy_: shape mismatch {} vs {}",
-             src.shape_.size(),
-             shape_.size());
+             "copy_: shape mismatch (dst ndim {} vs src ndim {})",
+             shape_.size(),
+             src.shape_.size());
 
     // Fast path: same dtype, both contiguous -> one bytewise blit (works across
     // devices too: MemoryManager::Memcpy routes H2D/D2H/D2D internally).
@@ -2022,6 +2023,60 @@ std::vector<Tensor> expand_bool_key(const Tensor& key, int64_t dim_offset) {
     return coords;
 }
 
+// Expand any Ellipsis (`...`) key into the right number of full slices and
+// validate the key list. NumPy semantics: a single ellipsis stands for
+// `(ndim - consumed)` full slices, where `consumed` is the count of source
+// dims the other keys select (an Index/Slice/int64-Tensor consumes one dim;
+// a Bool mask consumes as many dims as it spans). NewAxis keys are left in
+// place — the basic indexing walk unsqueezes them, and advanced indexing
+// rejects them (NewAxis + Tensor keys is unsupported in this version; see
+// DESIGN §8.6.D risk note on simplifying the advanced+NewAxis interaction).
+std::vector<TensorKey> expand_ellipsis(const std::vector<TensorKey>& keys,
+                                       int64_t ndim) {
+    int64_t consumed = 0;
+    int64_t ellipsis_count = 0;
+    for (const auto& k : keys) {
+        if (k.IsEllipsis()) {
+            ++ellipsis_count;
+        } else if (k.IsNewAxis()) {
+            // Inserts a size-1 dim; consumes no source dim.
+        } else if (k.IsIndex() || k.IsSlice()) {
+            ++consumed;
+        } else {  // Tensor (int64 index or bool mask)
+            const Tensor& idx = k.GetTensor();
+            consumed += (idx.scalar_type() == ScalarType::Bool) ? idx.dim() : 1;
+        }
+    }
+    ZT_CHECK(ellipsis_count <= 1,
+             "index: an index can only have a single ellipsis ('...')");
+    ZT_CHECK(consumed <= ndim,
+             "index: too many indices for tensor of dimension {}",
+             ndim);
+
+    std::vector<TensorKey> out;
+    out.reserve(keys.size());
+    const int64_t fill =
+        ndim - consumed;  // full slices the ellipsis expands to
+    for (const auto& k : keys) {
+        if (k.IsEllipsis()) {
+            for (int64_t j = 0; j < fill; ++j) {
+                out.push_back(TensorKey::Slice(None, None, None));
+            }
+        } else {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
+bool has_key(const std::vector<TensorKey>& keys,
+             bool (*pred)(const TensorKey&)) {
+    for (const auto& k : keys) {
+        if (pred(k)) return true;
+    }
+    return false;
+}
+
 // Run the advanced-indexing gather (GET) over `t` with the given Tensor keys
 // already expanded to int64. Returns the gathered result.
 Tensor advanced_index_get(const Tensor& t, const std::vector<TensorKey>& keys) {
@@ -2090,59 +2145,76 @@ Tensor advanced_index_get(const Tensor& t, const std::vector<TensorKey>& keys) {
     return dst;
 }
 
+// Stage an int64 `index` tensor for the dim-based scatter/gather kernels: cast
+// to Int64, materialize a contiguous copy if needed (the kernels decode linear
+// positions assuming row-major index), and place it on `dev`. Cheap (Tensor is
+// a ref-counted view; only a non-contiguous or cross-device index copies).
+Tensor stage_long_index(const Tensor& index, const Device& dev) {
+    Tensor idx = (index.scalar_type() == ScalarType::Long)
+                     ? index
+                     : index.to(ScalarType::Long);
+    if (!idx.is_contiguous()) {
+        idx = idx.contiguous();
+    }
+    if (idx.device() != dev) {
+        idx = idx.to(dev);
+    }
+    return idx;
+}
+
 }  // namespace
 
 Tensor Tensor::index(const std::vector<TensorKey>& keys) const {
     ZT_CHECK(defined(), "index: tensor is undefined");
-    // Basic path: no Tensor keys -> pure view (int + slice only).
-    bool has_tensor_key = false;
-    for (const auto& k : keys) {
-        if (k.IsTensor()) {
-            has_tensor_key = true;
-            break;
+    // Normalize: expand Ellipsis into full slices (NewAxis left in place).
+    auto expanded = expand_ellipsis(keys, dim());
+    const bool has_tensor_key =
+        has_key(expanded, [](const TensorKey& k) { return k.IsTensor(); });
+    if (has_tensor_key) {
+        ZT_CHECK(!has_key(expanded,
+                          [](const TensorKey& k) { return k.IsNewAxis(); }),
+                 "index: NewAxis (None) combined with advanced (Tensor) "
+                 "indexing is not supported");
+        return advanced_index_get(*this, expanded);
+    }
+    // Basic path: int + slice + NewAxis -> pure view (zero-copy).
+    Tensor t = *this;
+    int64_t slice_dim = 0;  // axis in the running tensor, counting only
+                            // non-Index keys (Index drops an axis; NewAxis
+                            // inserts one, both advancing slice_dim past the
+                            // new/removed position)
+    for (const auto& k : expanded) {
+        if (k.IsIndex()) {
+            int64_t idx = k.GetIndex();
+            t = index_extract(t, slice_dim, idx);
+            // IndexExtract removed the axis; slice_dim stays.
+        } else if (k.IsSlice()) {
+            const auto rs = InstantiateSlice(k.GetSlice(), t.size(slice_dim));
+            t = t.slice(slice_dim, rs.start, rs.stop, rs.step);
+            ++slice_dim;
+        } else if (k.IsNewAxis()) {
+            t = t.unsqueeze(slice_dim);
+            ++slice_dim;  // the inserted size-1 dim occupies slice_dim; the
+                          // next source dim shifted to slice_dim + 1.
+        } else {
+            ZT_LOG_ERROR("index: unexpected key mode in basic path");
         }
     }
-    if (!has_tensor_key) {
-        Tensor t = *this;
-        int64_t slice_dim = 0;  // axis in the running tensor, counting only
-                                // non-Index keys (Index drops an axis)
-        for (const auto& k : keys) {
-            if (k.IsIndex()) {
-                int64_t idx = k.GetIndex();
-                t = index_extract(t, slice_dim, idx);
-                // IndexExtract removed the axis; slice_dim stays.
-            } else if (k.IsSlice()) {
-                const auto rs =
-                    InstantiateSlice(k.GetSlice(), t.size(slice_dim));
-                t = t.slice(slice_dim, rs.start, rs.stop, rs.step);
-                ++slice_dim;
-            } else {
-                ZT_LOG_ERROR("index: unexpected key mode in basic path");
-            }
-        }
-        return t;
-    }
-    return advanced_index_get(*this, keys);
+    return t;
 }
 
 Tensor& Tensor::index_put_(const std::vector<TensorKey>& keys,
                            const Tensor& value) {
     ZT_CHECK(defined(), "index_put_: tensor is undefined");
-    // GET the destination's logical view (same as index), then scatter `value`
-    // into it. For the basic (view) case, scatter = a strided copy of the
-    // broadcast value into the view; for the advanced case, scatter via
-    // kernel::IndexSet.
-    bool has_tensor_key = false;
-    for (const auto& k : keys) {
-        if (k.IsTensor()) {
-            has_tensor_key = true;
-            break;
-        }
-    }
+    // Normalize: expand Ellipsis into full slices (NewAxis left in place).
+    auto expanded = expand_ellipsis(keys, dim());
+    const bool has_tensor_key =
+        has_key(expanded, [](const TensorKey& k) { return k.IsTensor(); });
 
     if (!has_tensor_key) {
-        // Basic path: build the view, then copy broadcast(value) into it.
-        Tensor view = this->index(keys);
+        // Basic path: build the view (index() handles NewAxis via unsqueeze,
+        // still sharing *this's blob), then copy broadcast(value) into it.
+        Tensor view = this->index(expanded);
         Tensor v =
             (value.device() == view.device()) ? value : value.to(view.device());
         if (v.scalar_type() != view.scalar_type()) {
@@ -2154,12 +2226,17 @@ Tensor& Tensor::index_put_(const std::vector<TensorKey>& keys,
         return *this;
     }
 
+    ZT_CHECK(
+        !has_key(expanded, [](const TensorKey& k) { return k.IsNewAxis(); }),
+        "index_put_: NewAxis (None) combined with advanced (Tensor) "
+        "indexing is not supported");
+
     // Advanced path. Rebuild the index_tensors exactly as in advanced_index_get
     // (we duplicate the bookkeeping rather than refactor a shared helper, to
     // keep the SET entry self-contained).
     std::vector<TensorKey> pre_keys;
-    pre_keys.reserve(keys.size());
-    for (const auto& k : keys) {
+    pre_keys.reserve(expanded.size());
+    for (const auto& k : expanded) {
         if (k.IsSlice())
             pre_keys.push_back(k);
         else
@@ -2169,8 +2246,8 @@ Tensor& Tensor::index_put_(const std::vector<TensorKey>& keys,
 
     std::vector<Tensor> index_tensors;
     index_tensors.reserve(pre.dim());
-    for (std::size_t i = 0; i < keys.size(); ++i) {
-        const TensorKey& k = keys[i];
+    for (std::size_t i = 0; i < expanded.size(); ++i) {
+        const TensorKey& k = expanded[i];
         if (k.IsIndex()) {
             Tensor s(Tensor::ShapeVector{1}, ScalarType::Long, device());
             s.data_ptr<int64_t>()[0] = k.GetIndex();
@@ -2239,6 +2316,218 @@ Tensor Tensor::operator[](const SliceSpec& s) const {
 
 Tensor Tensor::operator[](const Tensor& idx) const {
     return index({TensorKey::Tensor(idx)});
+}
+
+// ---------------------------------------------------------------------------
+// index enhancements (DESIGN §8.6.D)
+// ---------------------------------------------------------------------------
+
+namespace {
+// True iff `dt` is one of the dtypes whose scatter/index accumulation kernels
+// support atomic add (Float/Double/Int32/Int64), matching kernel::IndexAdd /
+// kernel::Scatter(accumulate) / Reduction's atomic_supported set.
+bool is_accum_dtype(ScalarType dt) {
+    return dt == ScalarType::Float || dt == ScalarType::Double ||
+           dt == ScalarType::Int || dt == ScalarType::Long;
+}
+}  // namespace
+
+Tensor& Tensor::index_add_(const std::vector<TensorKey>& keys,
+                           const Tensor& value) {
+    ZT_CHECK(defined(), "index_add_: tensor is undefined");
+    ZT_CHECK(is_accum_dtype(scalar_type()),
+             "index_add_: dtype {} not supported for accumulation "
+             "(use Float/Double/Int32/Int64)",
+             toString(scalar_type()));
+
+    auto expanded = expand_ellipsis(keys, dim());
+    const bool has_tensor_key =
+        has_key(expanded, [](const TensorKey& k) { return k.IsTensor(); });
+
+    if (!has_tensor_key) {
+        // Basic path: basic indexing selects each element at most once, so an
+        // in-place add on the view is correct (no duplicate-target race).
+        Tensor view = this->index(expanded);
+        Tensor v =
+            (value.device() == view.device()) ? value : value.to(view.device());
+        if (v.scalar_type() != view.scalar_type()) {
+            v = v.to(view.scalar_type());
+        }
+        Tensor vb = (v.sizes() == view.sizes()) ? v : v.expand(view.sizes());
+        view.add_(vb);
+        return *this;
+    }
+
+    ZT_CHECK(
+        !has_key(expanded, [](const TensorKey& k) { return k.IsNewAxis(); }),
+        "index_add_: NewAxis (None) combined with advanced (Tensor) "
+        "indexing is not supported");
+
+    // Advanced path: same SET geometry as index_put_ (the preprocessor's
+    // Mode::SET scatters each src[i] to the indexed dst element), but the
+    // kernel accumulates instead of overwriting, so duplicate indices sum.
+    std::vector<TensorKey> pre_keys;
+    pre_keys.reserve(expanded.size());
+    for (const auto& k : expanded) {
+        pre_keys.push_back(k.IsSlice() ? k
+                                       : TensorKey::Slice(None, None, None));
+    }
+    Tensor pre = this->index(pre_keys);
+
+    std::vector<Tensor> index_tensors;
+    index_tensors.reserve(pre.dim());
+    for (std::size_t i = 0; i < expanded.size(); ++i) {
+        const TensorKey& k = expanded[i];
+        if (k.IsIndex()) {
+            Tensor s(Tensor::ShapeVector{1}, ScalarType::Long, device());
+            s.data_ptr<int64_t>()[0] = k.GetIndex();
+            index_tensors.push_back(s);
+        } else if (k.IsSlice()) {
+            index_tensors.push_back(slice_sentinel(device()));
+        } else {
+            Tensor idx = k.GetTensor();
+            if (idx.scalar_type() == ScalarType::Bool) {
+                auto coords = expand_bool_key(idx, static_cast<int64_t>(i));
+                for (auto& c : coords) {
+                    if (c.device() != device()) c = c.to(device());
+                    index_tensors.push_back(std::move(c));
+                }
+            } else {
+                if (idx.scalar_type() != ScalarType::Long) {
+                    idx = idx.to(ScalarType::Long);
+                }
+                if (idx.device() != device()) idx = idx.to(device());
+                index_tensors.push_back(idx);
+            }
+        }
+    }
+    while (static_cast<int64_t>(index_tensors.size()) < pre.dim()) {
+        index_tensors.push_back(slice_sentinel(device()));
+    }
+
+    core::AdvancedIndexPreprocessor aip(pre, index_tensors);
+    const auto& out_shape = aip.GetOutputShape();
+    Tensor::ShapeVector out_sv(out_shape.begin(), out_shape.end());
+
+    Tensor v = (value.device() == device()) ? value : value.to(device());
+    if (v.scalar_type() != scalar_type()) v = v.to(scalar_type());
+    Tensor vb = (v.sizes() == IntArrayRef(out_sv.data(), out_sv.size()))
+                    ? v
+                    : v.expand(IntArrayRef(out_sv.data(), out_sv.size()));
+
+    kernel::IndexAdd(vb,
+                     aip.GetTensor(),
+                     aip.GetIndexTensors(),
+                     aip.GetIndexedShape(),
+                     aip.GetIndexedStrides());
+    return *this;
+}
+
+Tensor& Tensor::scatter_(int64_t dim, const Tensor& index, const Tensor& src) {
+    ZT_CHECK(defined(), "scatter_: tensor is undefined");
+    Tensor idx = stage_long_index(index, device());
+    Tensor s = (src.device() == device()) ? src : src.to(device());
+    if (s.scalar_type() != scalar_type()) {
+        s = s.to(scalar_type());
+    }
+    if (s.sizes() != idx.sizes()) {
+        s = s.expand(idx.sizes());
+    }
+    kernel::Scatter(s, idx, *this, dim, /*accumulate=*/false);
+    return *this;
+}
+
+Tensor& Tensor::scatter_(int64_t dim, const Tensor& index, Scalar value) {
+    ZT_CHECK(defined(), "scatter_: tensor is undefined");
+    Tensor idx = stage_long_index(index, device());
+    Tensor s(idx.sizes(), scalar_type(), device());
+    s.fill_(value);
+    kernel::Scatter(s, idx, *this, dim, /*accumulate=*/false);
+    return *this;
+}
+
+Tensor& Tensor::scatter_add_(int64_t dim,
+                             const Tensor& index,
+                             const Tensor& src) {
+    ZT_CHECK(defined(), "scatter_add_: tensor is undefined");
+    ZT_CHECK(is_accum_dtype(scalar_type()),
+             "scatter_add_: dtype {} not supported for accumulation "
+             "(use Float/Double/Int32/Int64)",
+             toString(scalar_type()));
+    Tensor idx = stage_long_index(index, device());
+    Tensor s = (src.device() == device()) ? src : src.to(device());
+    if (s.scalar_type() != scalar_type()) {
+        s = s.to(scalar_type());
+    }
+    if (s.sizes() != idx.sizes()) {
+        s = s.expand(idx.sizes());
+    }
+    kernel::Scatter(s, idx, *this, dim, /*accumulate=*/true);
+    return *this;
+}
+
+Tensor Tensor::gather(int64_t dim, const Tensor& index) const {
+    ZT_CHECK(defined(), "gather: tensor is undefined");
+    Tensor idx = stage_long_index(index, device());
+    Tensor dst(idx.sizes(), scalar_type(), device());
+    kernel::Gather(*this, idx, dst, dim);
+    return dst;
+}
+
+Tensor& Tensor::index_fill_(const std::vector<TensorKey>& keys, Scalar value) {
+    // Semantically index_put_ with a scalar: fill every selected element.
+    return index_put_(keys, value);
+}
+
+Tensor& Tensor::index_fill_(const std::vector<TensorKey>& keys,
+                            const Tensor& value) {
+    // value is a (0-d) fill scalar broadcast over the selection.
+    return index_put_(keys, value);
+}
+
+Tensor& Tensor::index_copy_(const std::vector<TensorKey>& keys,
+                            const Tensor& value) {
+    // Copy value into the selected positions (shape must match the selection).
+    return index_put_(keys, value);
+}
+
+Tensor& Tensor::masked_fill_(const Tensor& mask, Scalar value) {
+    ZT_CHECK(defined(), "masked_fill_: tensor is undefined");
+    ZT_CHECK(mask.scalar_type() == ScalarType::Bool,
+             "masked_fill_: mask must be Bool");
+    Tensor m = (mask.device() == device()) ? mask : mask.to(device());
+    if (m.sizes() != sizes()) m = m.expand(sizes());
+    // A single bool mask spanning all dims selects exactly the True elements;
+    // index_put_ with a scalar fills them.
+    return index_put_({TensorKey::Tensor(m)}, value);
+}
+
+Tensor Tensor::masked_select(const Tensor& mask) const {
+    ZT_CHECK(defined(), "masked_select: tensor is undefined");
+    ZT_CHECK(mask.scalar_type() == ScalarType::Bool,
+             "masked_select: mask must be Bool");
+    Tensor m = (mask.device() == device()) ? mask : mask.to(device());
+    if (m.sizes() != sizes()) m = m.expand(sizes());
+    // Bool-mask GET gathers the True elements into a 1-D tensor.
+    return this->index({TensorKey::Tensor(m)});
+}
+
+Tensor Tensor::nonzero() const {
+    ZT_CHECK(defined(), "nonzero: tensor is undefined");
+    // NonZero takes a Bool mask; for a numeric tensor, "nonzero" means != 0.
+    Tensor mask =
+        (scalar_type() == ScalarType::Bool) ? *this : this->ne(Scalar(0));
+    if (dim() == 0) {
+        // 0-d: a single element with no axes. Result is {1,0} if set, {0,0}
+        // else.
+        const bool is_true = *mask.data_ptr<bool>();
+        const int64_t n = is_true ? 1 : 0;
+        return Tensor(Tensor::ShapeVector{n, 0}, ScalarType::Long, device());
+    }
+    // NonZero returns one {num_true} column per dim; stack them into {num_true,
+    // ndim} (column-major coords -> rows of coordinates).
+    auto cols = kernel::NonZero(mask);
+    return zt::stack(cols, /*dim=*/1);
 }
 
 // ---------------------------------------------------------------------------

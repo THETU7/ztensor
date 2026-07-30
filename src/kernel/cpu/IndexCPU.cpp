@@ -37,6 +37,20 @@ void index_set_typed(const core::AdvancedIndexer& ai) {
     });
 }
 
+// IndexAdd: same scatter geometry as IndexSet (Mode::SET: dst advances, src is
+// sequential) but *accumulating* — `dst[indexed] += src[i]`. Run serially:
+// duplicate indices must sum, and without atomics a parallel loop would race.
+// (v1; a parallel CPU path with `#pragma omp atomic` is a future optimization.)
+template<typename scalar_t>
+void index_add_typed(const core::AdvancedIndexer& ai) {
+    const int64_t n = ai.NumWorkloads();
+    for (int64_t i = 0; i < n; ++i) {
+        const scalar_t v =
+            *reinterpret_cast<const scalar_t*>(ai.GetInputPtr(i));
+        *reinterpret_cast<scalar_t*>(ai.GetOutputPtr(i)) += v;
+    }
+}
+
 }  // namespace
 
 void IndexGetCPU(const Tensor& src,
@@ -67,6 +81,35 @@ void IndexSetCPU(const Tensor& src,
                              core::AdvancedIndexer::Mode::SET);
     ZT_DISPATCH_SCALARTYPE_TO_TEMPLATE_WITH_BOOL(
         src.scalar_type(), [&] { index_set_typed<scalar_t>(ai); });
+}
+
+void IndexAddCPU(const Tensor& src,
+                 const Tensor& dst,
+                 const std::vector<Tensor>& index_tensors,
+                 const std::vector<int64_t>& indexed_shape,
+                 const std::vector<int64_t>& indexed_strides) {
+    core::AdvancedIndexer ai(src,
+                             dst,
+                             index_tensors,
+                             indexed_shape,
+                             indexed_strides,
+                             core::AdvancedIndexer::Mode::SET);
+    // Accumulation is restricted to the native-atomic dtypes (Float/Double/
+    // Int32/Int64), matching kernel::Reduction's `atomic_supported` set.
+    const auto dt = src.scalar_type();
+    if (dt == ScalarType::Float) {
+        index_add_typed<float>(ai);
+    } else if (dt == ScalarType::Double) {
+        index_add_typed<double>(ai);
+    } else if (dt == ScalarType::Int) {
+        index_add_typed<std::int32_t>(ai);
+    } else if (dt == ScalarType::Long) {
+        index_add_typed<std::int64_t>(ai);
+    } else {
+        ZT_LOG_ERROR(
+            "IndexAdd: dtype {} not supported (use Float/Double/Int32/Int64)",
+            toString(dt));
+    }
 }
 
 }  // namespace zt::kernel

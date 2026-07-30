@@ -5,14 +5,18 @@
 // std::variant instead of Open3D's pimpl-with-virtual hierarchy (no
 // per-key vtable, no shared_ptr<Impl>).
 //
-// Three primitive key kinds (mirroring NumPy/PyTorch/Open3D):
-//   * Index   — a single integer along one axis (drops the dimension).
-//   * Slice   — a (start, stop, step) triple, each optional (None).
-//   * Tensor  — an int64 or bool index tensor (advanced indexing).
+// Five primitive key kinds (mirroring NumPy/PyTorch/Open3D):
+//   * Index    — a single integer along one axis (drops the dimension).
+//   * Slice    — a (start, stop, step) triple, each optional (None).
+//   * Tensor   — an int64 or bool index tensor (advanced indexing).
+//   * Ellipsis — `...`, expands to enough full slices to cover the unlisted
+//                trailing/interior dims (at most one per key list).
+//   * NewAxis  — `None` as a standalone key, inserts a size-1 dim at its
+//                position (equivalent to unsqueeze); does not consume a
+//                source dim.
 //
 // Boolean masks are carried as Tensor keys and expanded to int64 via NonZero
-// inside the advanced-indexing preprocessor. Ellipsis / NewAxis / None (as a
-// standalone key) are deferred to a later phase.
+// inside the advanced-indexing preprocessor.
 //
 // To avoid a header cycle with Tensor.h (which needs TensorKey for
 // operator[]), the Tensor alternative is held via shared_ptr<Tensor>; only a
@@ -46,6 +50,19 @@ struct NoneTag {
     }
 };
 inline constexpr NoneTag None{};
+
+// `...` (Ellipsis): a key that expands to enough full slices to cover every
+// unlisted axis. At most one Ellipsis may appear in a key list (NumPy rule).
+struct EllipsisTag {};
+inline constexpr EllipsisTag Ellipsis{};
+
+// `None` as a standalone key (a.k.a. np.newaxis): inserts a size-1 dimension
+// at its position in the key list (equivalent to unsqueeze). Unlike the slice
+// bound `None` (NoneTag above), this is a *key* — it does not consume a source
+// dim. Written `zt::NewAxis` (or `zt::TensorKey::NewAxis()`) to read clearly
+// alongside `zt::Slice` / `zt::Index`.
+struct NewAxisTag {};
+inline constexpr NewAxisTag NewAxis{};
 
 // A raw slice triple before None-resolution. `InstantiateSlice(dim_size)`
 // turns it into concrete bounds. Users normally build slices via the free
@@ -93,7 +110,9 @@ inline ResolvedSlice InstantiateSlice(const SliceSpec& s, int64_t dim_size) {
 // this header needs only a forward declaration of zt::Tensor.
 class TensorKey {
 public:
-    enum class Mode { Index, Slice, Tensor };
+    // Order matches the variant alternatives below so that mode() ==
+    // static_cast<Mode>(impl_.index()).
+    enum class Mode { Index, Slice, Tensor, Ellipsis, NewAxis };
 
     // ---- factories ----
     static TensorKey Index(int64_t i) { return TensorKey(i); }
@@ -104,12 +123,22 @@ public:
     }
     static TensorKey Slice(const SliceSpec& s) { return TensorKey(s); }
     static TensorKey Tensor(const zt::Tensor& idx);
+    static TensorKey Ellipsis() { return TensorKey(EllipsisTag{}); }
+    static TensorKey NewAxis() { return TensorKey(NewAxisTag{}); }
+
+    // Implicit converting constructors from the tag constants, so that
+    // `zt::Ellipsis` / `zt::NewAxis` can be placed directly in a key list
+    // (e.g. `{zt::Ellipsis, zt::NewAxis}`). Deliberately non-explicit.
+    TensorKey(EllipsisTag) : impl_(EllipsisTag{}) {}  // NOLINT(google-explicit-constructor)
+    TensorKey(NewAxisTag) : impl_(NewAxisTag{}) {}  // NOLINT(google-explicit-constructor)
 
     // ---- queries ----
     Mode mode() const { return static_cast<Mode>(impl_.index()); }
     bool IsIndex() const { return mode() == Mode::Index; }
     bool IsSlice() const { return mode() == Mode::Slice; }
     bool IsTensor() const { return mode() == Mode::Tensor; }
+    bool IsEllipsis() const { return mode() == Mode::Ellipsis; }
+    bool IsNewAxis() const { return mode() == Mode::NewAxis; }
 
     // Accessors (wrong type -> throws via ZT_LOG_ERROR). The Tensor accessor
     // returns a reference into the shared Tensor held by this key.
@@ -128,10 +157,15 @@ private:
     explicit TensorKey(const SliceSpec& s) : impl_(s) {}
     explicit TensorKey(const zt::Tensor& t);
 
-    std::variant<int64_t, SliceSpec, std::shared_ptr<zt::Tensor>> impl_;
+    std::variant<int64_t,
+                 SliceSpec,
+                 std::shared_ptr<zt::Tensor>,
+                 EllipsisTag,
+                 NewAxisTag>
+        impl_;
 };
 
-// ---- free convenience builders (so users write Slice(0, 3) / None) ----
+// ---- free convenience builders (so users write Slice(0, 3) / Ellipsis) ----
 inline TensorKey Index(int64_t i) { return TensorKey::Index(i); }
 inline TensorKey Slice(std::optional<int64_t> start,
                        std::optional<int64_t> stop,
@@ -139,5 +173,8 @@ inline TensorKey Slice(std::optional<int64_t> start,
     return TensorKey::Slice(start, stop, step);
 }
 inline TensorKey Slice(const SliceSpec& s) { return TensorKey::Slice(s); }
+// `zt::Ellipsis` / `zt::NewAxis` (the tag constants above) convert implicitly
+// to TensorKey, so they can be used directly inside an index key list:
+//   t.index({zt::Ellipsis, zt::NewAxis})   // t[..., None]
 
 }  // namespace zt

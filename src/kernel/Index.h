@@ -39,6 +39,17 @@ void IndexSet(const Tensor& src,
               const std::vector<int64_t>& indexed_shape,
               const std::vector<int64_t>& indexed_strides);
 
+/// `dst[indexed] += src` — same scatter geometry as IndexSet but *accumulating*
+/// (atomic on CUDA, serial on CPU). Used by `Tensor::index_add_`. Duplicate
+/// indices sum rather than last-writer-wins. Supported dtypes:
+/// Float/Double/Half/BFloat16/Int32/Int64 (native atomicAdd on CUDA; others
+/// are rejected — see DESIGN §8.6.D).
+void IndexAdd(const Tensor& src,
+              const Tensor& dst,
+              const std::vector<Tensor>& index_tensors,
+              const std::vector<int64_t>& indexed_shape,
+              const std::vector<int64_t>& indexed_strides);
+
 /// CPU implementations.
 void IndexGetCPU(const Tensor& src,
                  const Tensor& dst,
@@ -46,6 +57,11 @@ void IndexGetCPU(const Tensor& src,
                  const std::vector<int64_t>& indexed_shape,
                  const std::vector<int64_t>& indexed_strides);
 void IndexSetCPU(const Tensor& src,
+                 const Tensor& dst,
+                 const std::vector<Tensor>& index_tensors,
+                 const std::vector<int64_t>& indexed_shape,
+                 const std::vector<int64_t>& indexed_strides);
+void IndexAddCPU(const Tensor& src,
                  const Tensor& dst,
                  const std::vector<Tensor>& index_tensors,
                  const std::vector<int64_t>& indexed_shape,
@@ -59,6 +75,11 @@ void IndexGetCUDA(const Tensor& src,
                   const std::vector<int64_t>& indexed_shape,
                   const std::vector<int64_t>& indexed_strides);
 void IndexSetCUDA(const Tensor& src,
+                  const Tensor& dst,
+                  const std::vector<Tensor>& index_tensors,
+                  const std::vector<int64_t>& indexed_shape,
+                  const std::vector<int64_t>& indexed_strides);
+void IndexAddCUDA(const Tensor& src,
                   const Tensor& dst,
                   const std::vector<Tensor>& index_tensors,
                   const std::vector<int64_t>& indexed_shape,
