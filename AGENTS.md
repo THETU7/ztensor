@@ -349,6 +349,17 @@ visible to `.cu` TUs — `.cpp` TUs (and the CPU build) never see
     barriers), not by a host sync here. Do **not** add a `cudaStreamSynchronize`
     to `CUDA_MemcpyD2D` — it would serialize D2D chains (e.g. `cat`'s internal
     `narrow().copy_()` loop) for no correctness benefit.
+- **Never `cuda -> cpu` + host loop just to validate (performance first)**:
+  pulling a CUDA tensor to the host (`t.to(Device(kCPU))` / `.cpu()`) to scan
+  it costs an O(numel) D2H copy, a stream sync, and a serial host scan on
+  every call — the old `check_index_bounds` did exactly this before every
+  `scatter_` / `scatter_add_` / `gather`. Validation of tensor *values* must
+  be **debug-only** (`#ifndef NDEBUG`; see `Tensor.cpp::check_index_bounds`,
+  since `87ed5a1`) and, on CUDA, run **on the device** in a kernel that
+  reports through a tiny flag buffer (`kernel/CheckIndexBoundsCUDA.cu`), never
+  by shipping the operand to the host. Release builds compile the check out
+  entirely: the kernels trust the caller.
+
 - **`.cpu()` returns a NEW tensor (lifetime rule for test code)**:
   `Tensor::cpu()` / `.cuda()` are **not** in-place — they return a fresh
   tensor (a D2H/H2D copy), exactly like PyTorch's `Tensor::cpu()`
@@ -414,6 +425,15 @@ src/kernel/cuda/OpCUDA.cu  # CUDA implementation (BUILD_CUDA_MODULE only)
 Validate device consistency + shape broadcastability with `ZT_CHECK_*` at the
 `Op.cpp` entry, then dispatch. CPU path uses `ParallelFor` (phase 3); CUDA
 uses the grid-stride `ElementWiseKernel_` with `ZT_HOST_DEVICE` lambdas.
+
+**Performance first.** This is a hot-path tensor library: never add per-call
+work that scales with tensor size (O(numel) scans, full D2H copies, host loops
+over device data) for validation or diagnostics. Value-level checks (e.g. index
+bounds) are **debug-only** (`#ifndef NDEBUG`) and run **on the device** for
+CUDA — the canonical pattern is `kernel/CheckIndexBounds` (CPU: parallel
+`ParallelFor` scan; CUDA: grid-stride kernel + O(1) `{flag, bad_value}` D2H;
+see the pitfall above). Release builds trust the caller. O(1) shape / dtype /
+device contract checks stay in `ZT_CHECK_*` in every build.
 
 Before finishing work on a phase:
 1. Build with **clang first** (`-DCMAKE_CXX_COMPILER=clang++`), `-Werror` clean
