@@ -869,6 +869,28 @@ TEST(CudaIndex, Nonzero) {
     EXPECT_EQ(p[1], 3);
 }
 
+// Regression: nonzero() on a 0-d CUDA tensor must not dereference a device
+// pointer on the host. The 0-d shortcut path materializes a CPU scalar before
+// reading the element; without it, *mask.data_ptr<bool>() reads CUDA memory.
+TEST(CudaIndex, NonzeroZeroDim) {
+    // 0-d set (true): nonzero -> {1, 0}.
+    auto t_true = zt::full({}, zt::Scalar(7), zt::dtype(zt::kInt)).cuda();
+    auto r_true = t_true.nonzero().cpu();
+    ASSERT_EQ(r_true.dim(), 2);
+    ASSERT_EQ(r_true.size(0), 1);
+    ASSERT_EQ(r_true.size(1), 0);
+    // 0-d unset (zero): nonzero -> {0, 0}.
+    auto t_false = zt::full({}, zt::Scalar(0), zt::dtype(zt::kInt)).cuda();
+    auto r_false = t_false.nonzero().cpu();
+    ASSERT_EQ(r_false.size(0), 0);
+    ASSERT_EQ(r_false.size(1), 0);
+    // 0-d bool mask directly.
+    auto b = zt::full({}, zt::Scalar(true), zt::dtype(zt::kBool)).cuda();
+    auto rb = b.nonzero().cpu();
+    ASSERT_EQ(rb.size(0), 1);
+    ASSERT_EQ(rb.size(1), 0);
+}
+
 // ── BFloat16 parity on CUDA: neg + min/max + copy-cast ────────────────────
 TEST(CudaBFloat16, Parity) {
     auto a =

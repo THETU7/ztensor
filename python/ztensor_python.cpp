@@ -955,12 +955,20 @@ PYBIND11_MODULE(ztensor, m) {
              })
 
         // ---- DLPack ----
+        // ToDLPack() emits a *versioned* (DLPack 1.x) DLManagedTensorVersioned
+        // (Tensor.cpp sets version.major = 1), so the exchange capsule name must
+        // be "dltensor_versioned" — NOT "dltensor" (the DLPack 0.x name for the
+        // unversioned DLManagedTensor). dlpack_capsule_deleter checks for the
+        // same name; a mismatch would make the guard return early and leak the
+        // wrapper + shape buffer + the Blob shared_ptr on every export. The
+        // `stream` arg is honored only by CUDA consumers (DLPack 1.x sync
+        // contract); CPU exports ignore it.
         .def("__dlpack__",
              [](const zt::Tensor& self, py::object stream)
                  -> py::capsule {
                  (void)stream;
                  auto* dlmt = self.ToDLPack();
-                 return py::capsule(dlmt, "dltensor",
+                 return py::capsule(dlmt, "dltensor_versioned",
                                     dlpack_capsule_deleter);
              },
              py::arg("stream") = py::none(),

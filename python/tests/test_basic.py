@@ -591,29 +591,46 @@ class TestDLPack:
 
     def test_dlpack_export_import(self):
         t = zt.ones((3, 4))
-        capsule = t.__dlpack__()
-        # numpy.from_dlpack consumes the capsule (zero-copy)
-        arr = np.from_dlpack(capsule)
+        # numpy.from_dlpack consumes the *tensor* (calls its __dlpack__),
+        # not a raw capsule — zero-copy.
+        arr = np.from_dlpack(t)
         assert arr.shape == (3, 4)
         assert arr.dtype == np.float32
 
     def test_dlpack_roundtrip(self):
         """Verify data survives a DLPack round-trip through NumPy."""
-        t = zt.arange(6, dtype=zt.float32).reshape(2, 3)
-        capsule = t.__dlpack__()
-        arr = np.from_dlpack(capsule)
+        t = zt.arange(6, dtype=zt.float32).reshape((2, 3))
+        arr = np.from_dlpack(t)
         np.testing.assert_array_equal(arr, np.arange(6, dtype=np.float32).reshape(2, 3))
 
     def test_dlpack_strided(self):
         """Transposed tensor should preserve strides through DLPack."""
-        t = zt.arange(6, dtype=zt.float32).reshape(2, 3)
+        t = zt.arange(6, dtype=zt.float32).reshape((2, 3))
         tt = t.t()
         assert tt.shape == (3, 2)
-        capsule = tt.__dlpack__()
-        arr = np.from_dlpack(capsule)
+        arr = np.from_dlpack(tt)
         assert arr.shape == (3, 2)
         np.testing.assert_array_equal(
             arr, np.arange(6, dtype=np.float32).reshape(2, 3).T)
+
+    def test_dlpack_capsule_name_versioned(self):
+        """Regression: the DLPack capsule must be named 'dltensor_versioned'.
+
+        ToDLPack() emits a DLManagedTensorVersioned (DLPack 1.x), so the
+        exchange capsule name must be 'dltensor_versioned'. A wrong name
+        ('dltensor', the DLPack 0.x name) makes dlpack_capsule_deleter's
+        PyCapsule_IsValid guard no-op, so dlmt->deleter never fires and the
+        wrapper + shape buffer + backing Blob leak on every export.
+        """
+        import ctypes
+        from ctypes import pythonapi, py_object, c_char_p
+        get_name = pythonapi.PyCapsule_GetName
+        get_name.restype = c_char_p
+        get_name.argtypes = [py_object]
+        t = zt.ones((4,))
+        cap = t.__dlpack__()
+        assert get_name(cap) == b"dltensor_versioned"
+        del cap  # deleter must run cleanly under the matched name
 
 
 # ---------------------------------------------------------------------------

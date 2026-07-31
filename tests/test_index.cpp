@@ -580,6 +580,38 @@ TEST(IndexEnh, GatherScatterRoundtrip) {
     }
 }
 
+// Out-of-range indices are rejected (PyTorch parity): positive values must be
+// < size(dim), negatives must be >= -size(dim). Without this check the kernels
+// would read/write out-of-bounds memory (UB on CPU, corruption on CUDA).
+TEST(IndexEnh, ScatterRejectsOutOfBounds) {
+    auto dst = zt::zeros({4}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 4};  // 4 == size, off-by-one
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{1, 2};
+    auto src = zt::from_blob(v.data(), {2}, zt::dtype(zt::kInt));
+    EXPECT_THROW(dst.scatter_(0, idx, src), std::runtime_error);
+}
+
+TEST(IndexEnh, GatherRejectsNegativeOutOfBounds) {
+    auto src = zt::arange(0.0, 4.0, 1.0, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, -5};  // -5 < -size(4)=-4
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    EXPECT_THROW(src.gather(0, idx), std::runtime_error);
+}
+
+// In-range negatives still work (they wrap, handled in the kernel).
+TEST(IndexEnh, ScatterAcceptsValidNegativeIndex) {
+    auto dst = zt::zeros({4}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{-1, -4};  // last and first element
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{7, 9};
+    auto src = zt::from_blob(v.data(), {2}, zt::dtype(zt::kInt));
+    dst.scatter_(0, idx, src);
+    const auto* p = dst.data_ptr<int32_t>();
+    EXPECT_EQ(p[3], 7);  // -1 -> index 3
+    EXPECT_EQ(p[0], 9);  // -4 -> index 0
+}
+
 // ── index_fill_ / index_copy_ (forwarded to index_put_) ───────────────────
 TEST(IndexEnh, IndexFillScalarAdvanced) {
     auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));

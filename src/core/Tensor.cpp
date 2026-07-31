@@ -242,9 +242,10 @@ ScalarType matmul_out_dtype(ScalarType a, ScalarType b) {
 void check_matmul_dtype(ScalarType dt) {
     if (dt != ScalarType::Float && dt != ScalarType::Double &&
         dt != ScalarType::Half && dt != ScalarType::BFloat16) {
-        ZT_LOG_ERROR("matmul: unsupported dtype {} (only Float/Double/Half/"
-                     "BFloat16)",
-                     toString(dt));
+        ZT_LOG_ERROR(
+            "matmul: unsupported dtype {} (only Float/Double/Half/"
+            "BFloat16)",
+            toString(dt));
     }
 }
 
@@ -2163,6 +2164,30 @@ Tensor stage_long_index(const Tensor& index, const Device& dev) {
     return idx;
 }
 
+// Validate that every entry of a staged int64 `index` is in [-size, size)
+// (PyTorch parity). Negative indices wrap (handled in the kernels), but values
+// outside that range would read/write out-of-bounds memory, so reject them
+// here. Runs on the host: `idx` is already staged contiguous int64, and
+// `to(cpu)` is a no-op when `idx` is already on CPU (the common case), so the
+// CUDA path pays exactly one D2H sync — cheaper than racing the kernel and
+// debugging a corrupt write.
+void check_index_bounds(const Tensor& idx, int64_t dim_size, const char* op) {
+    if (dim_size <= 0 || idx.numel() == 0) return;
+    const Tensor h = idx.is_cpu() ? idx : idx.to(Device(kCPU));
+    const auto* p = h.data_ptr<int64_t>();
+    const int64_t n = h.numel();
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t v = p[i];
+        if (v < -dim_size || v >= dim_size) {
+            ZT_LOG_ERROR(
+                "{}: index {} is out of range for dimension of size {}",
+                op,
+                v,
+                dim_size);
+        }
+    }
+}
+
 }  // namespace
 
 Tensor Tensor::index(const std::vector<TensorKey>& keys) const {
@@ -2434,6 +2459,7 @@ Tensor& Tensor::scatter_(int64_t dim, const Tensor& index, const Tensor& src) {
     if (s.sizes() != idx.sizes()) {
         s = s.expand(idx.sizes());
     }
+    check_index_bounds(idx, size(core::WrapDim(dim, this->dim())), "scatter_");
     kernel::Scatter(s, idx, *this, dim, /*accumulate=*/false);
     return *this;
 }
@@ -2443,6 +2469,7 @@ Tensor& Tensor::scatter_(int64_t dim, const Tensor& index, Scalar value) {
     Tensor idx = stage_long_index(index, device());
     Tensor s(idx.sizes(), scalar_type(), device());
     s.fill_(value);
+    check_index_bounds(idx, size(core::WrapDim(dim, this->dim())), "scatter_");
     kernel::Scatter(s, idx, *this, dim, /*accumulate=*/false);
     return *this;
 }
@@ -2463,6 +2490,8 @@ Tensor& Tensor::scatter_add_(int64_t dim,
     if (s.sizes() != idx.sizes()) {
         s = s.expand(idx.sizes());
     }
+    check_index_bounds(
+        idx, size(core::WrapDim(dim, this->dim())), "scatter_add_");
     kernel::Scatter(s, idx, *this, dim, /*accumulate=*/true);
     return *this;
 }
@@ -2471,6 +2500,9 @@ Tensor Tensor::gather(int64_t dim, const Tensor& index) const {
     ZT_CHECK(defined(), "gather: tensor is undefined");
     Tensor idx = stage_long_index(index, device());
     Tensor dst(idx.sizes(), scalar_type(), device());
+    // For gather the index selects out of *this* (the source), so the bounds
+    // are this tensor's dim-size, not the destination's.
+    check_index_bounds(idx, size(core::WrapDim(dim, this->dim())), "gather");
     kernel::Gather(*this, idx, dst, dim);
     return dst;
 }
@@ -2520,8 +2552,13 @@ Tensor Tensor::nonzero() const {
         (scalar_type() == ScalarType::Bool) ? *this : this->ne(Scalar(0));
     if (dim() == 0) {
         // 0-d: a single element with no axes. Result is {1,0} if set, {0,0}
-        // else.
-        const bool is_true = *mask.data_ptr<bool>();
+        // else. Read the element on the host: the mask may live in CUDA memory
+        // (the ndim>=1 path below routes through kernel::NonZero, which does a
+        // D2H, but this 0-d shortcut does not — so materialize a CPU scalar
+        // first). item<bool>() is unsafe here for the same reason (it just
+        // dereferences data_ptr, device or not).
+        const Tensor host_mask = mask.is_cpu() ? mask : mask.to(Device(kCPU));
+        const bool is_true = *host_mask.data_ptr<bool>();
         const int64_t n = is_true ? 1 : 0;
         return Tensor(Tensor::ShapeVector{n, 0}, ScalarType::Long, device());
     }
@@ -2683,15 +2720,18 @@ Device dl_device_to_zt(const DLDevice& dldev) {
 
 DLManagedTensorVersioned* Tensor::ToDLPack() const {
     const int64_t ndim = this->ndimension();
-    const std::size_t esize = element_size();
 
     // Allocate the managed tensor on the heap; the consumer must call deleter.
     auto* dlmt = new DLManagedTensorVersioned;
     std::memset(dlmt, 0, sizeof(*dlmt));
 
+    // DLPack 1.x ABI (DLPackVersion has only major/minor — no patch). The
+    // consumer reads the capsule name "dltensor_versioned" + this version to
+    // decide the struct layout; it MUST be {1, 0} for the v1.x ABI above.
     dlmt->version.major = 1;
-    dlmt->version.minor = 2;
-    dlmt->version.patch = 0;
+    dlmt->version.minor = 0;
+    dlmt->flags =
+        0;  // reserved; must be 0 (DLPACK_FLAG_BITMASK_READ_ONLY etc.)
 
     dlmt->dl_tensor.ndim = static_cast<int32_t>(ndim);
     dlmt->dl_tensor.dtype = zt_dtype_to_dl(dtype_);
@@ -2704,8 +2744,11 @@ DLManagedTensorVersioned* Tensor::ToDLPack() const {
     auto* stride_buf = shape_buf + ndim;
     for (int64_t i = 0; i < ndim; ++i) {
         shape_buf[i] = shape_[i];
-        // ztensor strides are in elements; DLPack wants bytes.
-        stride_buf[i] = strides_[i] * static_cast<int64_t>(esize);
+        // DLPack strides are in ELEMENTS (upstream dlpack.h), same unit as
+        // ztensor's — copy verbatim. (Earlier this multiplied by esize,
+        // wrongly emitting byte strides; consumers then treated them as
+        // elements and read garbage on any non-scalar stride.)
+        stride_buf[i] = strides_[i];
     }
     dlmt->dl_tensor.shape = shape_buf;
     dlmt->dl_tensor.strides = stride_buf;
@@ -2745,7 +2788,6 @@ Tensor Tensor::FromDLPack(const DLManagedTensorVersioned* dlmt) {
 
     ShapeVector shape(ndim);
     ShapeVector strides(ndim);
-    const std::size_t esize = elementSize(st);
 
     if (dlt.shape != nullptr) {
         for (int64_t i = 0; i < ndim; ++i) {
@@ -2753,9 +2795,10 @@ Tensor Tensor::FromDLPack(const DLManagedTensorVersioned* dlmt) {
         }
     }
     if (dlt.strides != nullptr) {
-        // DLPack strides are in bytes; ztensor stores elements.
+        // DLPack strides are in ELEMENTS (upstream dlpack.h) — same unit as
+        // ztensor, so copy verbatim.
         for (int64_t i = 0; i < ndim; ++i) {
-            strides[i] = dlt.strides[i] / static_cast<int64_t>(esize);
+            strides[i] = dlt.strides[i];
         }
     } else {
         // No strides → row-major contiguous.
