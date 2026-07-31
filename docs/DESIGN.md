@@ -790,7 +790,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] `rand` / 随机数引擎 —— 见 §8.5.C（✅ 已实现）
 - [x] DLPack 互操作 —— 见 §8.5.D（✅ 已实现）
 - [x] `MemoryManagerCached`（CUDA 内存池，四层缓存分配器 + 多流基础设施）—— 见 §8.5.E（✅ 已实现）
-- [ ] Python 绑定（pybind11，可选）—— 见 §8.6.F（**移至期 6**：期 5 聚焦核心 C++ 库，Python 绑定连同算子扩展一并归入期 6）
+- [x] Python 绑定（pybind11，可选）—— 见 §8.6.F（✅ 期 6 已完成，`-DBUILD_PYTHON_MODULE=ON`）
 - [x] GoogleTest（期 3 已提前落地）+ sanitizers（`-DZT_ENABLE_SANITIZER=address` 选项已就位）
 
 **索引子项实现说明（相对 Open3D 的偏差）**：
@@ -888,7 +888,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 > 期 6 汇总期 5 各子项里显式「留后续」的增强（见 §8.5.A/B/E 与「索引子项实现说明」的非目标清单）以及 §5.3 首期算子清单之外、PyTorch/NumPy 用户预期可用的常规算子。与期 5 同样**各子项相互独立、可单独交付**。打勾的为已完成（源码核对，2026-07）。
 >
-> **进度**：6 项中已完成 5 项（**§8.6.A / §8.6.B / §8.6.C / §8.6.D / §8.6.E**）；**§8.6.F 仍未实现**，是期 6 的最后一项。
+> **进度**：6 项全部完成（**§8.6.A ✅ / §8.6.B ✅ / §8.6.C ✅ / §8.6.D ✅ / §8.6.E ✅ / §8.6.F ✅**）。期 6 已闭合。
 >
 > 子项优先级（依赖序）：**§8.6.A 数学算子**（无新依赖，是其余算子的基础）→ **§8.6.C 构造/拼接**（依赖现有 view/expand 机制）→ **§8.6.B 规约/累积**（依赖 §8.6.A 的 `where`/`maximum`）→ **§8.6.D 索引增强**（独立）→ **§8.6.E matmul 扩展**（独立）→ **§8.6.F Python 绑定**（依赖前面所有子项的算子都暴露成 C++ API）。
 
@@ -897,7 +897,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] 张量构造与拼接（§8.6.C）✅ —— `cat/stack/split/chunk/repeat/tile/linspace/logspace`
 - [x] 索引增强（§8.6.D）✅ —— `Ellipsis`（`...`）/`NewAxis`（`None` 独立键）、`index_add_`（原子累积）、`scatter_`/`scatter_add_`/`gather`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`、公共 `nonzero()`/`argwhere`
 - [x] matmul 扩展（§8.6.E）—— BFloat16 matmul（cuBLAS `CUBLAS_COMPUTE_32F_FAST_16BF` 或转 Float 累加）
-- [ ] Python 绑定（§8.6.F，从 §8.5.F 移入）—— pybind11，`import ztensor` + DLPack 互操作
+- [x] Python 绑定（§8.6.F，从 §8.5.F 移入）✅ —— pybind11，`import ztensor` + DLPack 互操作
 
 > **非目标（仍留更后续，不在期 6 范围）**：整数 matmul（cuBLASLt int 路径复杂）、autograd、完整 NumPy 兼容（`__array_interface__`）、CUDA 内存池的 slab 跨流偷窃 / `AllocationProfiler` / CUDA graph capture 兼容 / pinned host 缓存 / `expandable_segments`（见 §8.5.E「非目标」）、CUDA 融合广播 matmul kernel。
 
@@ -1070,8 +1070,8 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] `tests/test_matmul.cpp` 扩展 + `tests/test_cuda.cpp` 的 `CudaMatMul.BFloat16` 全绿（CPU 527/527、CUDA 614/614）。
 
 期 6 完成（§8.6.F Python 绑定）：
-- [ ] `-DBUILD_PYTHON_MODULE=ON` 产出可 `import ztensor` 的模块；`BUILD_PYTHON_MODULE=OFF`（默认）不破坏纯 C++ 构建。
-- [ ] `python/tests/test_basic.py`（pytest）：`zt.ones((2,3))`、`t[1,:]`、`t @ t.T`、`numpy.from_dlpack(t)` 往返、§8.6.A-E 新算子 smoke test 全绿。
+- [x] `-DBUILD_PYTHON_MODULE=ON` 产出可 `import ztensor` 的模块；`BUILD_PYTHON_MODULE=OFF`（默认）不破坏纯 C++ 构建。
+- [x] `python/tests/test_basic.py`（pytest）：`zt.ones((2,3))`、`t[1,:]`、`t @ t.T`、`numpy.from_dlpack(t)` 往返、§8.6.A-E 新算子 smoke test 全绿。
 
 当前测试总计：346 项（CPU-only 构建）、402 项（CUDA 构建，含 8 项 `CudaMemPool.*` 缓存分配器验收 + 14 项 `CudaStream/CudaEventPool/CudaMemPool` 项）。
 
