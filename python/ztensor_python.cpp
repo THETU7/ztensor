@@ -178,8 +178,7 @@ static zt::Scalar py_to_scalar(py::handle val) {
 }
 
 /// Build a shape vector from py::args, supporting both `f(2, 3)` and `f((2, 3))`.
-[[maybe_unused]] static zt::SmallVector<int64_t, 4>
-args_to_shape(py::args& args) {
+static zt::SmallVector<int64_t, 4> args_to_shape(py::args& args) {
     zt::SmallVector<int64_t, 4> v;
     if (args.size() == 1) {
         try {
@@ -340,6 +339,20 @@ PYBIND11_MODULE(ztensor, m) {
                          throw py::value_error("Unknown dtype in item()");
                  }
              })
+        .def("numpy",
+             [](const zt::Tensor& self) -> py::object {
+                 if (!self.is_cpu()) {
+                     throw py::value_error(
+                         "numpy(): only CPU tensors are supported (got " +
+                         self.device().string() + ")");
+                 }
+                 // Zero-copy view: NumPy's from_dlpack consumes our
+                 // __dlpack__ capsule and keeps the backing Blob alive
+                 // through the DLPack deleter, so the array stays valid even
+                 // after `self` goes out of scope.
+                 py::module_ np = py::module_::import("numpy");
+                 return np.attr("from_dlpack")(self);
+             })
 
         // ---- shape-only views ----
         .def("contiguous", &zt::Tensor::contiguous,
@@ -347,19 +360,15 @@ PYBIND11_MODULE(ztensor, m) {
         .def("is_contiguous", &zt::Tensor::is_contiguous,
              py::arg("memory_format") = zt::MemoryFormat::Contiguous)
         .def("view",
-             [](const zt::Tensor& self, py::handle shape) {
-                 auto st = py_to_shape(shape);
-                 return self.view(
-                     zt::IntArrayRef(st.data(), st.size()));
-             },
-             py::arg("sizes"))
+             [](const zt::Tensor& self, py::args args) {
+                 auto st = args_to_shape(args);
+                 return self.view(zt::IntArrayRef(st.data(), st.size()));
+             })
         .def("reshape",
-             [](const zt::Tensor& self, py::handle shape) {
-                 auto st = py_to_shape(shape);
-                 return self.reshape(
-                     zt::IntArrayRef(st.data(), st.size()));
-             },
-             py::arg("sizes"))
+             [](const zt::Tensor& self, py::args args) {
+                 auto st = args_to_shape(args);
+                 return self.reshape(zt::IntArrayRef(st.data(), st.size()));
+             })
         .def("permute",
              [](const zt::Tensor& self, py::handle dims) {
                  auto st = py_to_shape(dims);

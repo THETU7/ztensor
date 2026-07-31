@@ -207,13 +207,33 @@ TEST(VStack, Nested2D) {
 }
 
 TEST(DStack, Two1D) {
+    // NumPy semantics: 1-D inputs become at-least-3-D (1, N, 1) and are
+    // CONCATENATED along dim 2 -> (1, N, 2). (Previously this used stack,
+    // which inserted a brand-new axis and produced the wrong (N, 1, 2).)
     auto a = zt::arange(0.0, 3.0, 1.0, zt::dtype(zt::kFloat));
     auto b = zt::arange(3.0, 6.0, 1.0, zt::dtype(zt::kFloat));
-    auto c = zt::dstack({a, b});  // 1-D -> reshape (N,1) -> stack dim 2
+    auto c = zt::dstack({a, b});
     EXPECT_EQ(c.dim(), 3);
-    EXPECT_EQ(c.size(0), 3);
-    EXPECT_EQ(c.size(1), 1);
+    EXPECT_EQ(c.size(0), 1);
+    EXPECT_EQ(c.size(1), 3);
     EXPECT_EQ(c.size(2), 2);
+    // c[0, j, :] = {a[j], b[j]}
+    const auto* p = c.data_ptr<float>();
+    EXPECT_EQ(to_vec<float>(c), (std::vector<float>{0, 3, 1, 4, 2, 5}));
+    (void)p;
+}
+
+TEST(DStack, Two2D) {
+    // 2-D inputs become (M, N, 1); concatenating two along dim 2 -> (M, N, 2).
+    auto a = zt::arange(0.0, 4.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 2});
+    auto b = zt::arange(4.0, 8.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 2});
+    auto c = zt::dstack({a, b});
+    EXPECT_EQ(c.dim(), 3);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 2);
+    EXPECT_EQ(c.size(2), 2);
+    // c[i, j, 0] = a[i, j], c[i, j, 1] = b[i, j] (row-major flat order).
+    EXPECT_EQ(to_vec<float>(c), (std::vector<float>{0, 4, 1, 5, 2, 6, 3, 7}));
 }
 
 // ===========================================================================

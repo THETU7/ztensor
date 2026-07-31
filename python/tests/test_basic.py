@@ -39,8 +39,11 @@ def assert_close(actual, expected, atol=1e-5):
 
 class TestTensorCreation:
     def test_default_constructor(self):
+        # Default Tensor is a 1-D empty {0} (C++ Tensor() contract, same as
+        # torch.Tensor() -> shape (0,)); it is NOT 0-d.
         t = zt.Tensor()
-        assert t.ndim == 0
+        assert t.ndim == 1
+        assert t.shape == (0,)
 
     def test_empty(self):
         t = zt.empty((2, 3))
@@ -52,10 +55,7 @@ class TestTensorCreation:
     def test_zeros(self):
         t = zt.zeros((2, 3))
         assert t.shape == (2, 3)
-        np.testing.assert_array_equal(t.numpy() if hasattr(t, 'numpy') else
-                                      __import__('numpy').array(
-                                          [t.item() for _ in range(6)]).reshape(2, 3),
-                                      [[0, 0, 0], [0, 0, 0]])
+        np.testing.assert_array_equal(t.numpy(), [[0, 0, 0], [0, 0, 0]])
 
     def test_zeros_dtype(self):
         t = zt.zeros((2, 3), dtype=zt.int64)
@@ -73,7 +73,7 @@ class TestTensorCreation:
     def test_arange_single_arg(self):
         t = zt.arange(5)
         assert t.shape == (5,)
-        assert t.item() == 0  # first element
+        assert t[0].item() == 0  # item() requires a single-element tensor
 
     def test_arange_range(self):
         t = zt.arange(2, 8, 2)

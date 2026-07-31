@@ -560,20 +560,24 @@ Tensor vstack(ArrayRef<Tensor> tensors) {
 
 Tensor dstack(ArrayRef<Tensor> tensors) {
     ZT_CHECK(!tensors.empty(), "dstack: empty input list");
+    // NumPy semantics: treat inputs as at least 3-D by appending a trailing
+    // unit dim (0-D -> (1,1,1), 1-D -> (1,N,1), 2-D -> (M,N,1)), then
+    // CONCATENATE along dim 2. (cat, not stack: stack would insert a brand
+    // new axis and yield (M,N,K,1) instead of (M,N,K).)
     std::vector<Tensor> reshaped;
     reshaped.reserve(tensors.size());
     for (const Tensor& t : tensors) {
         if (t.dim() == 0) {
-            reshaped.push_back(t.reshape({1, 1}));
+            reshaped.push_back(t.reshape({1, 1, 1}));
         } else if (t.dim() == 1) {
-            reshaped.push_back(t.reshape({t.size(0), 1}));
+            reshaped.push_back(t.reshape({1, t.size(0), 1}));
         } else if (t.dim() == 2) {
-            reshaped.push_back(t.unsqueeze(2));
+            reshaped.push_back(t.reshape({t.size(0), t.size(1), 1}));
         } else {
             reshaped.push_back(t);
         }
     }
-    return stack(ArrayRef<Tensor>(reshaped.data(), reshaped.size()), 2);
+    return cat(ArrayRef<Tensor>(reshaped.data(), reshaped.size()), 2);
 }
 
 std::vector<Tensor> split(const Tensor& self, int64_t split_size, int64_t dim) {
