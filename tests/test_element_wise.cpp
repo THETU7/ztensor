@@ -9,6 +9,7 @@
 //   Type promotion
 //   Non-contiguous input
 
+#include <cmath>
 #include <cstdint>
 
 #include "ztensor/zt/Scalar.h"
@@ -257,9 +258,9 @@ TEST_F(ElementWiseTest, InplaceWithTensor) {
     auto z = zt::full({3}, zt::Scalar(2), zt::dtype(zt::kInt));
     x.mul_(z);  // [2,2,2]
     EXPECT_EQ(x.data_ptr<int32_t>()[0], 2);
-    x += z;     // [4,4,4]
+    x += z;  // [4,4,4]
     EXPECT_EQ(x.data_ptr<int32_t>()[0], 4);
-    x -= z;     // [2,2,2]
+    x -= z;  // [2,2,2]
     EXPECT_EQ(x.data_ptr<int32_t>()[0], 2);
 }
 
@@ -325,4 +326,29 @@ TEST(ElementWise, OnesPlusOnes) {
     const auto* p = r.data_ptr<float>();
     EXPECT_EQ(p[0], 2.0f);
     EXPECT_EQ(p[15], 2.0f);
+}
+
+// ── division-by-zero edge cases (PyTorch parity) ──────────────────────────
+// Float true division follows IEEE: x/0 = ±inf, 0/0 = NaN.
+TEST_F(ElementWiseTest, DivideByZeroFloat) {
+    auto num = zt::full({2}, zt::Scalar(1.0F), zt::dtype(zt::kFloat));
+    auto den = zt::full({2}, zt::Scalar(0.0F), zt::dtype(zt::kFloat));
+    den.data_ptr<float>()[1] = -0.0F;
+    auto r = num / den;
+    EXPECT_TRUE(std::isinf(r.data_ptr<float>()[0]));
+    EXPECT_TRUE(std::isinf(r.data_ptr<float>()[1]));
+    EXPECT_LT(r.data_ptr<float>()[1], 0.0F);  // 1 / -0.0 = -inf
+
+    auto z = zt::zeros({1}, zt::dtype(zt::kFloat));
+    EXPECT_TRUE(std::isnan((z / z).data_ptr<float>()[0]));
+}
+
+// Integer true division promotes to float *before* the divide, so a zero
+// denominator yields ±inf instead of UB.
+TEST_F(ElementWiseTest, DivideByZeroInt) {
+    auto num = zt::full({2}, zt::Scalar(1), zt::dtype(zt::kInt));
+    auto den = zt::zeros({2}, zt::dtype(zt::kInt));
+    auto r = num / den;
+    EXPECT_EQ(r.scalar_type(), zt::kFloat);
+    EXPECT_TRUE(std::isinf(r.data_ptr<float>()[0]));
 }

@@ -530,23 +530,72 @@ TEST(ReductionStatTest, StdUnbiased) {
 // §8.6.B: norm
 // ===========================================================================
 TEST(ReductionNormTest, NormL1) {
-    auto t = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [1,2,3]
+    auto t = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat));   // [1,2,3]
     EXPECT_FLOAT_EQ(t.norm(zt::Scalar(1)).item<float>(), 6.0f);  // 1+2+3
 }
 
 TEST(ReductionNormTest, NormL2) {
     auto t = zt::arange(1.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [1,2,3]
-    float expected = std::sqrt(1.0f + 4.0f + 9.0f);  // sqrt(14)
+    float expected = std::sqrt(1.0f + 4.0f + 9.0f);             // sqrt(14)
     EXPECT_FLOAT_EQ(t.norm(zt::Scalar(2)).item<float>(), expected);
 }
 
 TEST(ReductionNormTest, NormL0) {
     auto t = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kFloat));  // [0,1,2,3,4]
-    auto n = t.norm(zt::Scalar(0)).item<float>();  // count nonzero
+    auto n = t.norm(zt::Scalar(0)).item<float>();               // count nonzero
     EXPECT_FLOAT_EQ(n, 4.0f);
 }
 
 TEST(ReductionNormTest, NormInf) {
-    auto t = zt::arange(-3.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [-3,-2,-1,0,1,2,3]
+    auto t = zt::arange(
+        -3.0, 4.0, 1.0, zt::dtype(zt::kFloat));  // [-3,-2,-1,0,1,2,3]
     EXPECT_FLOAT_EQ(t.norm(zt::Scalar(-1)).item<float>(), 3.0f);  // max abs
+}
+
+// ── reduction edge cases (PyTorch parity) ─────────────────────────────────
+TEST(ReductionEdgeCases, EmptyMeanMaxMinThrow) {
+    // sum of an empty set is 0 (see EmptySumFull); mean/max/min of an empty
+    // set have no value, so the kernels reject them.
+    auto t = zt::zeros({0}, zt::dtype(zt::kFloat));
+    EXPECT_THROW(t.mean(), std::runtime_error);
+    EXPECT_THROW(t.max(), std::runtime_error);
+    EXPECT_THROW(t.min(), std::runtime_error);
+}
+
+TEST(ReductionEdgeCases, EmptyAllAny) {
+    auto t = zt::zeros({0}, zt::dtype(zt::kBool));
+    EXPECT_TRUE(t.all().item<bool>());
+    EXPECT_FALSE(t.any().item<bool>());
+}
+
+TEST(ReductionEdgeCases, KeepdimEmptyDim) {
+    auto t = zt::zeros({3, 0}, zt::dtype(zt::kFloat));
+    auto s = t.sum(1, /*keepdim=*/true);
+    ASSERT_EQ(s.dim(), 2);
+    EXPECT_EQ(s.size(0), 3);
+    EXPECT_EQ(s.size(1), 1);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(s.data_ptr<float>()[i], 0.F);
+}
+
+TEST(ReductionEdgeCases, ArgMaxTieBreak) {
+    // Ties resolve to the first occurrence (stable scan).
+    auto t = zt::full({5}, zt::Scalar(3), zt::dtype(zt::kInt));
+    EXPECT_EQ(t.argmax().item<int64_t>(), 0);
+}
+
+TEST(ReductionNormTest, NormPosInf) {
+    auto t = zt::full({3}, zt::Scalar(-5.0F), zt::dtype(zt::kFloat));
+    // +inf norm = max |x| (torch parity). Regression: a bare inf used to be
+    // converted to int64 (UB) and fell through to the p==0 (L0) branch.
+    EXPECT_FLOAT_EQ(t.norm(zt::Scalar(std::numeric_limits<double>::infinity()))
+                        .item<float>(),
+                    5.0f);
+}
+
+TEST(ReductionNormTest, NormNegInf) {
+    auto t = zt::full({3}, zt::Scalar(-5.0F), zt::dtype(zt::kFloat));
+    // -inf norm = min |x| (torch parity).
+    EXPECT_FLOAT_EQ(t.norm(zt::Scalar(-std::numeric_limits<double>::infinity()))
+                        .item<float>(),
+                    5.0f);
 }

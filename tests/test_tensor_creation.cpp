@@ -121,10 +121,10 @@ TEST(TensorCreation, Eye) {
     EXPECT_EQ(t.size(0), 3);
     EXPECT_EQ(t.size(1), 3);
     const double* p = t.data_ptr<double>();
-    EXPECT_EQ(p[0], 1.0);   // (0,0)
-    EXPECT_EQ(p[1], 0.0);   // (0,1)
-    EXPECT_EQ(p[4], 1.0);   // (1,1)
-    EXPECT_EQ(p[8], 1.0);   // (2,2)
+    EXPECT_EQ(p[0], 1.0);  // (0,0)
+    EXPECT_EQ(p[1], 0.0);  // (0,1)
+    EXPECT_EQ(p[4], 1.0);  // (1,1)
+    EXPECT_EQ(p[8], 1.0);  // (2,2)
 }
 
 TEST(TensorCreation, EyeFloat) {
@@ -284,7 +284,7 @@ TEST(TensorCreation, DtypeShorthand) {
 TEST(TensorCreation, ZeroDimTensor) {
     auto t = zt::empty({}, zt::dtype(zt::kFloat));
     EXPECT_EQ(t.dim(), 0);
-    EXPECT_EQ(t.numel(), 1);     // scalar tensor has 1 element
+    EXPECT_EQ(t.numel(), 1);  // scalar tensor has 1 element
     EXPECT_TRUE(t.is_contiguous());
 }
 
@@ -308,4 +308,33 @@ TEST(TensorCreation, HighDimTensor) {
     EXPECT_EQ(t.size(0), 2);
     EXPECT_EQ(t.size(3), 5);
     EXPECT_EQ(t.numel(), 120);
+}
+
+// ── arange edge cases (PyTorch parity) ────────────────────────────────────
+TEST(TensorCreation, ArangeStepZeroThrows) {
+    EXPECT_THROW(zt::arange(0.0, 5.0, 0.0, zt::dtype(zt::kInt)),
+                 std::runtime_error);
+    EXPECT_THROW(zt::arange(0, 5, 0), std::runtime_error);
+}
+
+TEST(TensorCreation, ArangeNegativeValues) {
+    // Descending ranges with a negative step; stop is exclusive.
+    auto t1 = zt::arange(1.0, -1.0, -1.0, zt::dtype(zt::kInt));  // [1, 0]
+    ASSERT_EQ(t1.numel(), 2);
+    EXPECT_EQ(t1.data_ptr<int32_t>()[0], 1);
+    EXPECT_EQ(t1.data_ptr<int32_t>()[1], 0);
+
+    auto t2 = zt::arange(1.0, 0.0, -1.0, zt::dtype(zt::kInt));  // [1]
+    ASSERT_EQ(t2.numel(), 1);
+    EXPECT_EQ(t2.data_ptr<int32_t>()[0], 1);
+
+    auto t3 = zt::arange(0.0, -5.0, -2.0, zt::dtype(zt::kInt));  // [0,-2,-4]
+    ASSERT_EQ(t3.numel(), 3);
+    EXPECT_EQ(t3.data_ptr<int32_t>()[0], 0);
+    EXPECT_EQ(t3.data_ptr<int32_t>()[1], -2);
+    EXPECT_EQ(t3.data_ptr<int32_t>()[2], -4);
+
+    // Equal bounds -> empty.
+    auto t4 = zt::arange(2.0, 2.0, 1.0, zt::dtype(zt::kInt));
+    EXPECT_EQ(t4.numel(), 0);
 }

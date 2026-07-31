@@ -306,3 +306,26 @@ TEST_F(UnaryMathTest, HalfAbs) {
     auto r = a.abs();
     EXPECT_FLOAT_EQ(static_cast<float>(r.data_ptr<zt::Half>()[0]), 2.0F);
 }
+
+// ── domain / range edge cases (PyTorch parity) ─────────────────────────────
+TEST_F(UnaryMathTest, ExpOverflow) {
+    auto a = zt::full({1}, zt::Scalar(1000.0F), zt::dtype(zt::kFloat));
+    EXPECT_TRUE(std::isinf(a.exp().data_ptr<float>()[0]));
+}
+
+TEST_F(UnaryMathTest, LogNegative) {
+    auto a = zt::full({1}, zt::Scalar(-1.0F), zt::dtype(zt::kFloat));
+    EXPECT_TRUE(std::isnan(a.log().data_ptr<float>()[0]));
+}
+
+TEST_F(UnaryMathTest, ReciprocalZero) {
+    auto a = zt::zeros({1}, zt::dtype(zt::kFloat));
+    EXPECT_TRUE(std::isinf(a.reciprocal().data_ptr<float>()[0]));
+    EXPECT_TRUE(std::isinf(a.rsqrt().data_ptr<float>()[0]));
+}
+
+TEST_F(UnaryMathTest, AsinAcosDomain) {
+    auto a = zt::full({1}, zt::Scalar(2.0F), zt::dtype(zt::kFloat));
+    EXPECT_TRUE(std::isnan(a.asin().data_ptr<float>()[0]));
+    EXPECT_TRUE(std::isnan(a.acos().data_ptr<float>()[0]));
+}

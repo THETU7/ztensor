@@ -40,4 +40,15 @@ if(Python3_Interpreter_FOUND AND BUILD_TESTS)
     set_tests_properties(python_basic PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         LABELS "python")
+
+    # Edge-case suite (PyTorch-mined: zero-size/0-d, out-of-range indices,
+    # division-by-zero, NaN/Inf math, empty reductions, matmul edge shapes).
+    add_test(
+        NAME python_edge_cases
+        COMMAND ${Python3_EXECUTABLE} -m pytest
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_edge_cases.py -q
+    )
+    set_tests_properties(python_edge_cases PROPERTIES
+        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        LABELS "python")
 endif()

@@ -252,16 +252,19 @@ TEST(TensorViews, SliceWithStep) {
 }
 
 TEST(TensorViews, SliceNegativeStep) {
-    // Negative step via index(): [4,3,2,1] (last element to second element).
+    // Negative step via index(): a full reversal keeps every element,
+    // [4,3,2,1,0] (NumPy/PyTorch parity — the stop sentinel -1 is exclusive
+    // of index -1, i.e. includes index 0).
     auto t = zt::arange(0.0, 5.0, 1.0, zt::dtype(zt::kInt));  // [0,1,2,3,4]
     auto r = t.index({zt::Slice(zt::None, zt::None, -1)});    // reversed
-    EXPECT_EQ(r.numel(), 4);
+    EXPECT_EQ(r.numel(), 5);
     EXPECT_EQ(r.stride(0), -1);
     auto c = r.contiguous();
     EXPECT_EQ(c.data_ptr<int32_t>()[0], 4);
     EXPECT_EQ(c.data_ptr<int32_t>()[1], 3);
     EXPECT_EQ(c.data_ptr<int32_t>()[2], 2);
     EXPECT_EQ(c.data_ptr<int32_t>()[3], 1);
+    EXPECT_EQ(c.data_ptr<int32_t>()[4], 0);
 }
 
 // ===========================================================================
@@ -396,4 +399,19 @@ TEST(TensorViews, UnsqueezeOutOfRangeThrows) {
     auto t = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt));  // 1D
     // unsqueeze valid range is [0, ndim] = [0, 1]; 2 is out of range.
     EXPECT_THROW(t.unsqueeze(2), std::runtime_error);
+}
+
+TEST(TensorViews, ExpandKeepDimMinusOne) {
+    // -1 keeps the existing extent (torch.expand contract); a regression: the
+    // -1 used to be kept literally in the result shape.
+    auto t = zt::ones({1, 3}, zt::dtype(zt::kFloat));
+    auto e1 = t.expand({-1, 3});
+    ASSERT_EQ(e1.dim(), 2);
+    EXPECT_EQ(e1.size(0), 1);
+    EXPECT_EQ(e1.size(1), 3);
+    auto e2 = t.expand({2, -1});
+    ASSERT_EQ(e2.dim(), 2);
+    EXPECT_EQ(e2.size(0), 2);
+    EXPECT_EQ(e2.size(1), 3);
+    EXPECT_EQ(e2.stride(0), 0);  // the expanded dim is stride-0
 }

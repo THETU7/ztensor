@@ -785,3 +785,70 @@ TEST(IndexEnh, NonzeroArgwhereFreeFunctions) {
     EXPECT_EQ(a.data_ptr<int64_t>()[0], 1);
     EXPECT_EQ(b.data_ptr<int64_t>()[0], 1);
 }
+
+// ===========================================================================
+// Edge cases (PyTorch parity)
+// ===========================================================================
+
+// Boolean masks must prefix-match the dims they cover (PyTorch: "The shape of
+// the mask [..] at index .. does not match the shape of the indexed tensor").
+// A mismatched mask used to silently feed NonZero coords (valid offsets into
+// the *mask* shape) to the gather kernel as offsets into the *tensor* shape,
+// reading/writing out of bounds.
+TEST(IndexEnh, BoolMaskShapeMismatchThrows) {
+    auto t =
+        zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3, 4});
+
+    // Mask spans dims {0,1}; tensor dim 0 is 2, mask dim 0 is 3 -> mismatch.
+    auto mask34 = zt::ones({3, 4}, zt::dtype(zt::kBool));
+    EXPECT_THROW(t.index({zt::TensorKey::Tensor(mask34)}), std::runtime_error);
+
+    // Mask after a leading index: t[0] leaves dims {3,4}, so a {4} mask at
+    // position 1 must match dim 1 (size 3) -> mismatch.
+    auto mask4 = zt::ones({4}, zt::dtype(zt::kBool));
+    EXPECT_THROW(t.index({zt::Index(0), zt::TensorKey::Tensor(mask4)}),
+                 std::runtime_error);
+
+    // index_put_ and index_add_ reject the same way.
+    EXPECT_THROW(
+        t.index_put_({zt::TensorKey::Tensor(mask34)}, zt::Scalar(0.0F)),
+        std::runtime_error);
+    auto vals = zt::full({12, 4}, zt::Scalar(1.0F), zt::dtype(zt::kFloat));
+    EXPECT_THROW(t.index_add_({zt::TensorKey::Tensor(mask34)}, vals),
+                 std::runtime_error);
+}
+
+// Valid prefix masks: a {2,3} mask on a {2,3,4} tensor masks the leading
+// dims -> {N,4}; a {3} mask after t[0] masks the next leading dim -> {3,4}.
+TEST(IndexEnh, BoolMaskPrefixMatch) {
+    auto t =
+        zt::arange(0.0, 24.0, 1.0, zt::dtype(zt::kFloat)).reshape({2, 3, 4});
+
+    auto mask23 = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kFloat))
+                      .reshape({2, 3})
+                      .ge(zt::Scalar(4.0F));  // [[F,F,F],[F,T,T]]
+    auto r = t.index({zt::TensorKey::Tensor(mask23)});
+    ASSERT_EQ(r.dim(), 2);
+    ASSERT_EQ(r.size(0), 2);  // two True elements
+    ASSERT_EQ(r.size(1), 4);
+    EXPECT_FLOAT_EQ(r.data_ptr<float>()[0], 16.0F);  // t[1,1,0]
+    EXPECT_FLOAT_EQ(r.data_ptr<float>()[4], 20.0F);  // t[1,2,0]
+
+    auto mask3 = zt::ones({3}, zt::dtype(zt::kBool));
+    auto r2 = t.index({zt::Index(0), zt::TensorKey::Tensor(mask3)});
+    ASSERT_EQ(r2.dim(), 2);
+    ASSERT_EQ(r2.size(0), 3);
+    ASSERT_EQ(r2.size(1), 4);
+    EXPECT_FLOAT_EQ(r2.data_ptr<float>()[0], 0.0F);  // t[0,0,0]
+    EXPECT_FLOAT_EQ(r2.data_ptr<float>()[4], 4.0F);  // t[0,1,0]
+}
+
+// Integer indices outside [-size, size) are rejected (PyTorch parity: an
+// out-of-range index is an error; only negative in-range indices wrap).
+TEST(IndexEnh, IntegerOutOfBoundsThrows) {
+    auto t = zt::arange(0.0, 6.0, 1.0, zt::dtype(zt::kInt)).reshape({2, 3});
+    EXPECT_THROW(t.index({zt::Index(2)}), std::runtime_error);   // 2 >= 2
+    EXPECT_THROW(t.index({zt::Index(-3)}), std::runtime_error);  // -3 < -2
+    EXPECT_THROW(t.index({zt::Index(0), zt::Index(3)}), std::runtime_error);
+    EXPECT_THROW(t.index({zt::Index(1), zt::Index(-4)}), std::runtime_error);
+}
