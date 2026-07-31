@@ -888,7 +888,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 
 > 期 6 汇总期 5 各子项里显式「留后续」的增强（见 §8.5.A/B/E 与「索引子项实现说明」的非目标清单）以及 §5.3 首期算子清单之外、PyTorch/NumPy 用户预期可用的常规算子。与期 5 同样**各子项相互独立、可单独交付**。打勾的为已完成（源码核对，2026-07）。
 >
-> **进度**：6 项中已完成 4 项（**§8.6.A / §8.6.B / §8.6.C / §8.6.D**，commit `35d6530`/`20d0a92`/`d18ad82`/§8.6.D）；**§8.6.E / §8.6.F 仍未实现**，是期 6 的剩余工作。
+> **进度**：6 项中已完成 5 项（**§8.6.A / §8.6.B / §8.6.C / §8.6.D / §8.6.E**）；**§8.6.F 仍未实现**，是期 6 的最后一项。
 >
 > 子项优先级（依赖序）：**§8.6.A 数学算子**（无新依赖，是其余算子的基础）→ **§8.6.C 构造/拼接**（依赖现有 view/expand 机制）→ **§8.6.B 规约/累积**（依赖 §8.6.A 的 `where`/`maximum`）→ **§8.6.D 索引增强**（独立）→ **§8.6.E matmul 扩展**（独立）→ **§8.6.F Python 绑定**（依赖前面所有子项的算子都暴露成 C++ API）。
 
@@ -896,7 +896,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] 规约与累积扩展（§8.6.B）✅ —— `prod/argmin/argmax/cumsum/cumprod/var/std/norm/all/any/count_nonzero`
 - [x] 张量构造与拼接（§8.6.C）✅ —— `cat/stack/split/chunk/repeat/tile/linspace/logspace`
 - [x] 索引增强（§8.6.D）✅ —— `Ellipsis`（`...`）/`NewAxis`（`None` 独立键）、`index_add_`（原子累积）、`scatter_`/`scatter_add_`/`gather`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`、公共 `nonzero()`/`argwhere`
-- [ ] matmul 扩展（§8.6.E）—— BFloat16 matmul（cuBLAS `CUBLAS_COMPUTE_32F_FAST_16BF` 或转 Float 累加）
+- [x] matmul 扩展（§8.6.E）—— BFloat16 matmul（cuBLAS `CUBLAS_COMPUTE_32F_FAST_16BF` 或转 Float 累加）
 - [ ] Python 绑定（§8.6.F，从 §8.5.F 移入）—— pybind11，`import ztensor` + DLPack 互操作
 
 > **非目标（仍留更后续，不在期 6 范围）**：整数 matmul（cuBLASLt int 路径复杂）、autograd、完整 NumPy 兼容（`__array_interface__`）、CUDA 内存池的 slab 跨流偷窃 / `AllocationProfiler` / CUDA graph capture 兼容 / pinned host 缓存 / `expandable_segments`（见 §8.5.E「非目标」）、CUDA 融合广播 matmul kernel。
@@ -1066,8 +1066,8 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 - [x] `tests/test_index.cpp` 扩展（`IndexEnh.*`，39 例）+ `tests/test_cuda.cpp` 的 `CudaIndex.*` 扩展（含原子累积，14 例）全绿（CPU 525/525、CUDA 611/611）。
 
 期 6 完成（§8.6.E BFloat16 matmul）：
-- [ ] `mm`/`bmm`/`matmul`/`addmm` 接受 BFloat16 操作数（CPU 转 Float 累加、CUDA 走 `CUBLAS_COMPUTE_32F_FAST_16BF`），数值容忍 BF16 精度。
-- [ ] `tests/test_matmul.cpp` 扩展 + `tests/test_cuda.cpp` 的 `CudaMatMul.BFloat16` 全绿。
+- [x] `mm`/`bmm`/`matmul`/`addmm` 接受 BFloat16 操作数（CPU 转 Float 累加、CUDA 走 `CUBLAS_COMPUTE_32F_FAST_16BF`），数值容忍 BF16 精度。
+- [x] `tests/test_matmul.cpp` 扩展 + `tests/test_cuda.cpp` 的 `CudaMatMul.BFloat16` 全绿（CPU 527/527、CUDA 614/614）。
 
 期 6 完成（§8.6.F Python 绑定）：
 - [ ] `-DBUILD_PYTHON_MODULE=ON` 产出可 `import ztensor` 的模块；`BUILD_PYTHON_MODULE=OFF`（默认）不破坏纯 C++ 构建。

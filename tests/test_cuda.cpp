@@ -518,6 +518,24 @@ TEST(CudaMatMul, MMHalf) {
     }
 }
 
+TEST(CudaMatMul, BFloat16) {
+    // BFloat16 inputs, float-accumulate GEMM
+    // (CUBLAS_COMPUTE_32F_FAST_16BF). A@B[i,j] = sum_{p=0..2} 2*3 = 18.
+    // BF16 has ~2 decimal digits of precision.
+    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
+                      zt::dtype(zt::kBFloat16))
+                 .cuda();
+    auto b = zt::full({3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
+                      zt::dtype(zt::kBFloat16))
+                 .cuda();
+    auto c = a.mm(b).cpu();
+    EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
+    const auto* p = c.data_ptr<zt::BFloat16>();
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_NEAR(static_cast<float>(p[i]), 18.0F, 0.1F);
+    }
+}
+
 TEST(CudaMatMul, BMM) {
     auto a = zt::arange(0.0, 12.0, 1.0, zt::dtype(zt::kFloat))
                  .reshape({2, 2, 3})

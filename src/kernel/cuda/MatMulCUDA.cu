@@ -13,8 +13,11 @@
 // * Per-device singleton cublasHandle_t, stream-bound to cuda::GetStream() on
 //   every call (cheap no-op when already bound).
 // * Inputs contiguized first via Tensor::contiguous().
-// * Half: native CUDA_R_16F inputs with CUBLAS_COMPUTE_16F (half accumulate).
-// * BFloat16 / integer matmul rejected with ZT_LOG_ERROR (DESIGN out of scope).
+// * Half: native CUDA_R_16F inputs with CUBLAS_COMPUTE_32F_FAST_16F (float
+//   accumulate).
+// * BFloat16: native CUDA_R_16BF inputs with CUBLAS_COMPUTE_32F_FAST_16BF
+//   (float accumulate, CUDA 11.8+).
+// * Integer matmul rejected with ZT_LOG_ERROR (DESIGN out of scope).
 //
 // Two batch counts are exercised by the dispatcher:
 //   * MatMulCUDA: 2D GEMM (batch=1 via cublasGemmEx_64) or true 3D batched
@@ -52,13 +55,14 @@ void check_cublas(cublasStatus_t st,
 }
 #define ZT_CUBLAS_CHECK(call) check_cublas((call), #call, __FILE__, __LINE__)
 
-// Check the dtype is supported by the CUDA matmul (Float/Double/Half).
+// Check the dtype is supported by the CUDA matmul (Float/Double/Half/BFloat16).
 void check_supported_dtype(ScalarType dt) {
     if (dt == ScalarType::Float || dt == ScalarType::Double ||
-        dt == ScalarType::Half) {
+        dt == ScalarType::Half || dt == ScalarType::BFloat16) {
         return;
     }
-    ZT_LOG_ERROR("MatMulCUDA: unsupported dtype {} (only Float/Double/Half)",
+    ZT_LOG_ERROR("MatMulCUDA: unsupported dtype {} (only Float/Double/Half/"
+                 "BFloat16)",
                  toString(dt));
 }
 
@@ -71,6 +75,8 @@ cudaDataType_t cuda_dtype(ScalarType dt) {
             return CUDA_R_64F;
         case ScalarType::Half:
             return CUDA_R_16F;
+        case ScalarType::BFloat16:
+            return CUDA_R_16BF;
         default:
             ZT_LOG_ERROR("MatMulCUDA: no cudaDataType for {}", toString(dt));
     }
@@ -86,6 +92,10 @@ cublasComputeType_t compute_type(ScalarType dt) {
         // for this compute type, matching make_scalar() below.
         case ScalarType::Half:
             return CUBLAS_COMPUTE_32F_FAST_16F;
+        // BFloat16 inputs, float-accumulate (CUBLAS_COMPUTE_32F_FAST_16BF,
+        // CUDA 11.8+). Alpha/beta stay float, same as the Half path.
+        case ScalarType::BFloat16:
+            return CUBLAS_COMPUTE_32F_FAST_16BF;
         default:
             ZT_LOG_ERROR("MatMulCUDA: no computeType for {}", toString(dt));
     }

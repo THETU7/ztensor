@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "ztensor/zt/BFloat16.h"
 #include "ztensor/zt/Half.h"
 #include "ztensor/zt/Scalar.h"
 #include "ztensor/zt/ScalarType.h"
@@ -141,10 +142,19 @@ TEST(MatMul, MMDtypeRejected) {
     EXPECT_THROW(a.mm(b), std::runtime_error);
 }
 
-TEST(MatMul, MMBFloat16Rejected) {
-    auto a = zt::ones({2, 3}, zt::dtype(zt::kBFloat16));
-    auto b = zt::ones({3, 4}, zt::dtype(zt::kBFloat16));
-    EXPECT_THROW(a.mm(b), std::runtime_error);
+TEST(MatMul, MMBFloat16) {
+    // BFloat16 inputs: CPU computes in float, writes back BFloat16. 2*3=6 per
+    // cell. BF16 has ~2 decimal digits of precision.
+    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
+                      zt::dtype(zt::kBFloat16));
+    auto b = zt::full({3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
+                      zt::dtype(zt::kBFloat16));
+    auto c = a.mm(b);
+    EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
+    const auto* p = c.data_ptr<zt::BFloat16>();
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_NEAR(static_cast<float>(p[i]), 18.0F, 0.1F);
+    }
 }
 
 // ===========================================================================
@@ -182,6 +192,26 @@ TEST(MatMul, BMM3DOnly) {
     auto a = zt::ones({2, 3}, zt::dtype(zt::kFloat));
     auto b = zt::ones({2, 3, 4}, zt::dtype(zt::kFloat));
     EXPECT_THROW(a.bmm(b), std::runtime_error);
+}
+
+TEST(MatMul, BMMBFloat16) {
+    // BFloat16 batched matmul: 2 batches of {2,3} @ {3,4} = {2,4}.
+    auto a = zt::full({2, 2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
+                      zt::dtype(zt::kBFloat16));
+    auto b = zt::full({2, 3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
+                      zt::dtype(zt::kBFloat16));
+    auto c = a.bmm(b);
+    EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
+    ASSERT_EQ(c.dim(), 3);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 2);
+    EXPECT_EQ(c.size(2), 4);
+    // Each element = 2*3*3 = 18.
+    for (int b = 0; b < 2; ++b) {
+        const auto* p = c.data_ptr<zt::BFloat16>() + b * 8;
+        for (int i = 0; i < 8; ++i)
+            EXPECT_NEAR(static_cast<float>(p[i]), 18.0F, 0.1F);
+    }
 }
 
 // ===========================================================================
@@ -289,6 +319,22 @@ TEST(MatMul, MatMul1DMatVec) {
         for (int p = 0; p < 4; ++p) expected += ap[i * 4 + p];
         EXPECT_FLOAT_EQ(c.data_ptr<float>()[i], expected);
     }
+}
+
+TEST(MatMul, MatMulBFloat16) {
+    // BFloat16 matmul 2D: {2,3} @ {3,4} using arange-like values.
+    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
+                      zt::dtype(zt::kBFloat16));
+    auto b = zt::full({3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
+                      zt::dtype(zt::kBFloat16));
+    auto c = a.matmul(b);
+    ASSERT_EQ(c.dim(), 2);
+    EXPECT_EQ(c.size(0), 2);
+    EXPECT_EQ(c.size(1), 4);
+    EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
+    const auto* p = c.data_ptr<zt::BFloat16>();
+    for (int i = 0; i < 8; ++i)
+        EXPECT_NEAR(static_cast<float>(p[i]), 18.0F, 0.1F);
 }
 
 // ===========================================================================

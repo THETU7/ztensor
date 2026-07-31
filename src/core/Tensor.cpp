@@ -232,7 +232,7 @@ Tensor do_reduction(const Tensor& self,
 // ── phase-5.A matmul helpers (DESIGN §8.5.A) ────────────────────────────────
 
 // Output dtype for matmul. promoteTypes of the operands, but clamped to the
-// supported matmul set {Float, Double, Half}. Integer/BFloat16 operands are
+// supported matmul set {Float, Double, Half, BFloat16}. Integer operands are
 // rejected at the entry of each public method (below).
 ScalarType matmul_out_dtype(ScalarType a, ScalarType b) {
     return promoteTypes(a, b);
@@ -241,8 +241,9 @@ ScalarType matmul_out_dtype(ScalarType a, ScalarType b) {
 // Reject dtypes the matmul kernel does not handle.
 void check_matmul_dtype(ScalarType dt) {
     if (dt != ScalarType::Float && dt != ScalarType::Double &&
-        dt != ScalarType::Half) {
-        ZT_LOG_ERROR("matmul: unsupported dtype {} (only Float/Double/Half)",
+        dt != ScalarType::Half && dt != ScalarType::BFloat16) {
+        ZT_LOG_ERROR("matmul: unsupported dtype {} (only Float/Double/Half/"
+                     "BFloat16)",
                      toString(dt));
     }
 }

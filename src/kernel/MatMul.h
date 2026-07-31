@@ -15,10 +15,11 @@
 //     shape. Inputs may be non-contiguous; the kernels contiguize as needed.
 //   * AddMM  : C/A/B/out are all 2D {m,n}/{m,k}/{k,n}/{m,n}.
 //
-// Dtype contract: only Float / Double / Half are supported. BFloat16 and
-// integer matmul are rejected (BFloat16 deferred per DESIGN; cuBLAS int path
-// out of scope). Half: CPU promotes to float for the GEMM and casts back;
-// CUDA uses native cuBLAS half-precision compute.
+// Dtype contract: Float / Double / Half / BFloat16 are supported. Half /
+// BFloat16: CPU promotes to float for the GEMM and casts back; CUDA uses
+// native cuBLAS low-precision compute (CUBLAS_COMPUTE_32F_FAST_16F /
+// CUBLAS_COMPUTE_32F_FAST_16BF). Integer matmul is rejected (cuBLAS int path
+// out of scope).
 
 #pragma once
 
