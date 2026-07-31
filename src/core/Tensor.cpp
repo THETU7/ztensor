@@ -719,17 +719,28 @@ Tensor Tensor::slice(int64_t dim,
     const auto ndim = this->dim();
     dim = wrap_dim(dim, ndim);
     const int64_t len = shape_[dim];
-    auto clamp = [len](int64_t x) {
-        if (x < 0) x += len;
-        if (x < 0) return static_cast<int64_t>(0);
-        if (x > len) return len;
-        return x;
-    };
-    int64_t s = clamp(start);
-    int64_t e = clamp(end);
+    int64_t s, e;
     if (step > 0) {
+        auto clamp = [len](int64_t x) {
+            if (x < 0) x += len;
+            if (x < 0) return static_cast<int64_t>(0);
+            if (x > len) return len;
+            return x;
+        };
+        s = clamp(start);
+        e = clamp(end);
         if (e < s) e = s;
     } else {
+        // NumPy clamping for negative steps: both bounds live in [-1, len-1].
+        // A stop of -1 includes index 0 (t[::-1] == all elements); a start of
+        // -1 yields an empty slice. The old step-agnostic clamp mapped a stop
+        // of -1 to 0, silently dropping the first element of reversed slices.
+        s = start < 0 ? start + len : start;
+        e = end < 0 ? end + len : end;
+        if (s < -1) s = -1;
+        if (s > len - 1) s = len - 1;
+        if (e < -1) e = -1;
+        if (e > len - 1) e = len - 1;
         if (e > s) e = s;
     }
     const int64_t new_len =
@@ -757,12 +768,14 @@ Tensor Tensor::expand(IntArrayRef sizes) const {
     }
     for (std::size_t i = 0; i < shape_.size(); ++i) {
         const int64_t want = sizes[extra + i];
-        ZT_CHECK(want == shape_[i] || shape_[i] == 1,
+        // -1 keeps the existing extent (PyTorch expand contract).
+        ZT_CHECK(want == shape_[i] || shape_[i] == 1 || want == -1,
                  "expand: dim {} has size {}, cannot expand to {}",
                  i,
                  shape_[i],
                  want);
-        ns.push_back(want);
+        const int64_t final_size = want == -1 ? shape_[i] : want;
+        ns.push_back(final_size);
         nst.push_back(shape_[i] == 1 ? 0 : strides_[i]);
     }
     return Tensor(ns, nst, data_ptr_, dtype_, blob_);
@@ -1713,6 +1726,15 @@ Tensor Tensor::norm(const Scalar& p, IntArrayRef dims, bool keepdim) const {
     ScalarType dt =
         isFloatingType(scalar_type()) ? scalar_type() : ScalarType::Float;
     Tensor src = (scalar_type() == dt) ? *this : this->to(dt);
+    // Infinity norms (PyTorch parity): +inf -> max |x|, -inf -> min |x|.
+    // Check before converting to int64, which is undefined for non-finite
+    // doubles (a bare inf used to fall through to the p==0 branch, silently
+    // turning norm(inf) into the L0 count).
+    const double p_d = p.toDouble();
+    if (std::isinf(p_d)) {
+        Tensor abs_x = src.abs();
+        return p_d > 0 ? abs_x.max(dims, keepdim) : abs_x.min(dims, keepdim);
+    }
     int p_int = static_cast<int>(p.toInt64());
     if (p_int == 0) {
         return src.ne(Scalar(0)).to(ScalarType::Long).sum(dims, keepdim).to(dt);
@@ -2026,6 +2048,46 @@ std::vector<Tensor> expand_bool_key(const Tensor& key, int64_t dim_offset) {
     return coords;
 }
 
+// Number of source dims consumed by the keys before `pos`. A Bool mask at
+// `pos` covers the next mask.dim() source dims (NumPy/PyTorch semantics), so
+// this is where its prefix match must start.
+int64_t bool_mask_dim_offset(const std::vector<TensorKey>& keys,
+                             std::size_t pos) {
+    int64_t off = 0;
+    for (std::size_t j = 0; j < pos; ++j) {
+        const auto& k = keys[j];
+        if (k.IsIndex() || k.IsSlice()) {
+            ++off;
+        } else if (k.IsTensor()) {
+            const Tensor& idx = k.GetTensor();
+            off += (idx.scalar_type() == ScalarType::Bool) ? idx.dim() : 1;
+        }
+        // NewAxis consumes no source dim (rejected together with Tensor keys).
+    }
+    return off;
+}
+
+// A Bool mask must prefix-match the dims it covers (PyTorch: "The shape of the
+// mask [..] at index .. does not match the shape of the indexed tensor").
+// This is a shape contract, so it stays on in release builds. Without it the
+// NonZero coords (valid offsets into the *mask* shape) would be fed to the
+// gather/scatter kernel as offsets into the *tensor* shape, silently reading
+// or writing out of bounds.
+void check_bool_mask_shape(const Tensor& tensor,
+                           const Tensor& mask,
+                           int64_t dim_offset) {
+    for (int64_t d = 0; d < mask.dim(); ++d) {
+        ZT_CHECK(mask.size(d) == tensor.size(dim_offset + d),
+                 "index: the shape of the boolean mask at dim {} (size {}) "
+                 "does not match the shape of the indexed tensor at dim {} "
+                 "(size {})",
+                 d,
+                 mask.size(d),
+                 dim_offset + d,
+                 tensor.size(dim_offset + d));
+    }
+}
+
 // Expand any Ellipsis (`...`) key into the right number of full slices and
 // validate the key list. NumPy semantics: a single ellipsis stands for
 // `(ndim - consumed)` full slices, where `consumed` is the count of source
@@ -2116,8 +2178,11 @@ Tensor advanced_index_get(const Tensor& t, const std::vector<TensorKey>& keys) {
             if (idx.scalar_type() == ScalarType::Bool) {
                 // Bool mask: replace this single key with the NonZero coords
                 // of the dims it covers. The number of output index tensors
-                // equals idx.dim(); they occupy consecutive positions.
-                auto coords = expand_bool_key(idx, static_cast<int64_t>(i));
+                // equals idx.dim(); they occupy consecutive positions. The
+                // mask must prefix-match the dims it covers (PyTorch parity).
+                const int64_t dim_offset = bool_mask_dim_offset(keys, i);
+                check_bool_mask_shape(pre, idx, dim_offset);
+                auto coords = expand_bool_key(idx, dim_offset);
                 for (auto& c : coords) {
                     if (c.device() != t.device()) c = c.to(t.device());
                     index_tensors.push_back(std::move(c));
@@ -2282,7 +2347,12 @@ Tensor& Tensor::index_put_(const std::vector<TensorKey>& keys,
         } else {
             Tensor idx = k.GetTensor();
             if (idx.scalar_type() == ScalarType::Bool) {
-                auto coords = expand_bool_key(idx, static_cast<int64_t>(i));
+                // Mask must prefix-match the dims it covers (PyTorch parity);
+                // otherwise NonZero coords would index the wrong axes and read
+                // or write out of bounds.
+                const int64_t dim_offset = bool_mask_dim_offset(expanded, i);
+                check_bool_mask_shape(pre, idx, dim_offset);
+                auto coords = expand_bool_key(idx, dim_offset);
                 for (auto& c : coords) {
                     if (c.device() != device()) c = c.to(device());
                     index_tensors.push_back(std::move(c));
@@ -2412,7 +2482,12 @@ Tensor& Tensor::index_add_(const std::vector<TensorKey>& keys,
         } else {
             Tensor idx = k.GetTensor();
             if (idx.scalar_type() == ScalarType::Bool) {
-                auto coords = expand_bool_key(idx, static_cast<int64_t>(i));
+                // Mask must prefix-match the dims it covers (PyTorch parity);
+                // otherwise NonZero coords would index the wrong axes and read
+                // or write out of bounds.
+                const int64_t dim_offset = bool_mask_dim_offset(expanded, i);
+                check_bool_mask_shape(pre, idx, dim_offset);
+                auto coords = expand_bool_key(idx, dim_offset);
                 for (auto& c : coords) {
                     if (c.device() != device()) c = c.to(device());
                     index_tensors.push_back(std::move(c));
