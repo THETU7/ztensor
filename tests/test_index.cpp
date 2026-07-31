@@ -583,6 +583,8 @@ TEST(IndexEnh, GatherScatterRoundtrip) {
 // Out-of-range indices are rejected (PyTorch parity): positive values must be
 // < size(dim), negatives must be >= -size(dim). Without this check the kernels
 // would read/write out-of-bounds memory (UB on CPU, corruption on CUDA).
+// The check is debug-only (compiled out under NDEBUG), so these tests are too.
+#ifndef NDEBUG
 TEST(IndexEnh, ScatterRejectsOutOfBounds) {
     auto dst = zt::zeros({4}, zt::dtype(zt::kInt));
     std::vector<int64_t> sel{0, 4};  // 4 == size, off-by-one
@@ -598,6 +600,7 @@ TEST(IndexEnh, GatherRejectsNegativeOutOfBounds) {
     auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong));
     EXPECT_THROW(src.gather(0, idx), std::runtime_error);
 }
+#endif  // NDEBUG
 
 // In-range negatives still work (they wrap, handled in the kernel).
 TEST(IndexEnh, ScatterAcceptsValidNegativeIndex) {
@@ -615,6 +618,9 @@ TEST(IndexEnh, ScatterAcceptsValidNegativeIndex) {
 // A zero-size dimension accepts no indices at all (PyTorch parity): skipping
 // the check here would let the kernels divide by / write past a zero-element
 // buffer.
+// The bounds check is debug-only (NDEBUG), so these throw-expecting tests are
+// too; the empty-index no-op below runs in every build.
+#ifndef NDEBUG
 TEST(IndexEnh, ScatterRejectsEmptyDim) {
     auto dst = zt::zeros({0, 3}, zt::dtype(zt::kInt));
     std::vector<int64_t> sel{0, 0, 0};  // any value is invalid on size-0 dim
@@ -630,6 +636,7 @@ TEST(IndexEnh, GatherRejectsEmptyDim) {
     auto idx = zt::from_blob(sel.data(), {1, 3}, zt::dtype(zt::kLong));
     EXPECT_THROW(src.gather(0, idx), std::runtime_error);
 }
+#endif  // NDEBUG
 
 // An EMPTY index on an empty dimension is a no-op, not an error.
 TEST(IndexEnh, EmptyDimEmptyIndexNoOp) {

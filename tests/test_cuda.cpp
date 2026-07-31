@@ -893,9 +893,10 @@ TEST(CudaIndex, NonzeroZeroDim) {
     ASSERT_EQ(rb.size(1), 0);
 }
 
-// Bounds-checking mirrors of the CPU tests: the check runs on the host over
-// the staged index (one D2H sync), so out-of-range values must throw even
-// when the operand lives on the GPU.
+// Bounds-checking mirrors of the CPU tests: out-of-range values must throw
+// even when the operand lives on the GPU. The check is debug-only (NDEBUG),
+// so these throw-expecting cases are too.
+#ifndef NDEBUG
 TEST(CudaIndex, ScatterGatherRejectOutOfBounds) {
     auto dst = zt::zeros({4}, zt::dtype(zt::kInt)).cuda();
     std::vector<int64_t> sel{0, 4};  // 4 == size, off-by-one
@@ -909,6 +910,7 @@ TEST(CudaIndex, ScatterGatherRejectOutOfBounds) {
     auto idx2 = zt::from_blob(sel2.data(), {2}, zt::dtype(zt::kLong)).cuda();
     EXPECT_THROW(src2.gather(0, idx2), std::runtime_error);
 }
+#endif  // NDEBUG
 
 TEST(CudaIndex, ScatterValidNegativeAndEmptyDim) {
     // In-range negatives still wrap on CUDA.
@@ -922,7 +924,9 @@ TEST(CudaIndex, ScatterValidNegativeAndEmptyDim) {
     EXPECT_EQ(h.data_ptr<int32_t>()[3], 7);  // -1 -> index 3
     EXPECT_EQ(h.data_ptr<int32_t>()[0], 9);  // -4 -> index 0
 
-    // Zero-size dim rejects every index (PyTorch parity), CPU or CUDA.
+    // Zero-size dim rejects every index (PyTorch parity). Debug-only, like
+    // the bounds check itself.
+#ifndef NDEBUG
     auto dst0 = zt::zeros({0, 3}, zt::dtype(zt::kInt)).cuda();
     std::vector<int64_t> sel0{0, 0, 0};
     auto idx0 = zt::from_blob(sel0.data(), {1, 3}, zt::dtype(zt::kLong)).cuda();
@@ -930,6 +934,7 @@ TEST(CudaIndex, ScatterValidNegativeAndEmptyDim) {
     auto src0 = zt::from_blob(v0.data(), {1, 3}, zt::dtype(zt::kInt)).cuda();
     EXPECT_THROW(dst0.scatter_(0, idx0, src0), std::runtime_error);
     EXPECT_THROW(dst0.gather(0, idx0), std::runtime_error);
+#endif  // NDEBUG
 }
 
 // ── BFloat16 parity on CUDA: neg + min/max + copy-cast ────────────────────

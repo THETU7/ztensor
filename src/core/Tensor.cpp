@@ -27,6 +27,7 @@
 #include "core/ShapeUtil.h"
 #include "kernel/ArgReduce.h"
 #include "kernel/BinaryEW.h"
+#include "kernel/CheckIndexBounds.h"
 #include "kernel/Copy.h"
 #include "kernel/Fill.h"
 #include "kernel/Index.h"
@@ -2167,31 +2168,23 @@ Tensor stage_long_index(const Tensor& index, const Device& dev) {
 // Validate that every entry of a staged int64 `index` is in [-size, size)
 // (PyTorch parity). Negative indices wrap (handled in the kernels), but values
 // outside that range would read/write out-of-bounds memory, so reject them
-// here. Runs on the host: `idx` is already staged contiguous int64, and
-// `to(cpu)` is a no-op when `idx` is already on CPU (the common case), so the
-// CUDA path pays exactly one D2H sync — cheaper than racing the kernel and
-// debugging a corrupt write.
+// BEFORE the scatter/gather kernel runs (the operand stays untouched on error).
+//
+// Debug-only (compiled out under NDEBUG): the scan is O(numel) and on CUDA it
+// adds a stream sync, so release builds trust the caller instead — the kernels
+// assume valid indices, matching the minimal-library performance goal. See
+// kernel/CheckIndexBounds.{h,cpp} for the per-device implementations (CPU:
+// parallel scan; CUDA: grid-stride kernel + O(1) result D2H).
 void check_index_bounds(const Tensor& idx, int64_t dim_size, const char* op) {
-    if (idx.numel() == 0) return;
-    // dim_size == 0 is handled by the loop below: [-0, 0) is empty, so every
-    // non-empty index is rejected (PyTorch parity). Skipping here would let
-    // the kernels divide by / write past a zero-element buffer.
-    // TODO(perf): this is a host-side O(numel) scan plus (on CUDA) one D2H
-    // sync per call. Fine for a minimal library; a kernel-side check would
-    // avoid serializing large gathers/scatters.
-    const Tensor h = idx.is_cpu() ? idx : idx.to(Device(kCPU));
-    const auto* p = h.data_ptr<int64_t>();
-    const int64_t n = h.numel();
-    for (int64_t i = 0; i < n; ++i) {
-        const int64_t v = p[i];
-        if (v < -dim_size || v >= dim_size) {
-            ZT_LOG_ERROR(
-                "{}: index {} is out of range for dimension of size {}",
-                op,
-                v,
-                dim_size);
-        }
-    }
+#ifndef NDEBUG
+    // dim_size == 0 is handled inside the scan: [-0, 0) is empty, so every
+    // non-empty index is rejected (PyTorch parity).
+    kernel::CheckIndexBounds(idx, dim_size, op);
+#else
+    (void)idx;
+    (void)dim_size;
+    (void)op;
+#endif
 }
 
 }  // namespace
