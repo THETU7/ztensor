@@ -31,8 +31,10 @@ typedef enum {
     kDLInt = 0U,
     kDLUInt = 1U,
     kDLFloat = 2U,
-    kDLBool = 4U,
+    kDLOpaqueHandle = 3U,
+    kDLBfloat = 4U,
     kDLComplex = 5U,
+    kDLBool = 6U,
 } DLDataTypeCode;
 
 typedef struct {

@@ -522,12 +522,14 @@ TEST(CudaMatMul, BFloat16) {
     // BFloat16 inputs, float-accumulate GEMM
     // (CUBLAS_COMPUTE_32F_FAST_16BF). A@B[i,j] = sum_{p=0..2} 2*3 = 18.
     // BF16 has ~2 decimal digits of precision.
-    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
-                      zt::dtype(zt::kBFloat16))
-                 .cuda();
-    auto b = zt::full({3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
-                      zt::dtype(zt::kBFloat16))
-                 .cuda();
+    auto a =
+        zt::full(
+            {2, 3}, zt::Scalar(zt::BFloat16(2.0F)), zt::dtype(zt::kBFloat16))
+            .cuda();
+    auto b =
+        zt::full(
+            {3, 4}, zt::Scalar(zt::BFloat16(3.0F)), zt::dtype(zt::kBFloat16))
+            .cuda();
     auto c = a.mm(b).cpu();
     EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
     const auto* p = c.data_ptr<zt::BFloat16>();
@@ -889,6 +891,45 @@ TEST(CudaIndex, NonzeroZeroDim) {
     auto rb = b.nonzero().cpu();
     ASSERT_EQ(rb.size(0), 1);
     ASSERT_EQ(rb.size(1), 0);
+}
+
+// Bounds-checking mirrors of the CPU tests: the check runs on the host over
+// the staged index (one D2H sync), so out-of-range values must throw even
+// when the operand lives on the GPU.
+TEST(CudaIndex, ScatterGatherRejectOutOfBounds) {
+    auto dst = zt::zeros({4}, zt::dtype(zt::kInt)).cuda();
+    std::vector<int64_t> sel{0, 4};  // 4 == size, off-by-one
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong)).cuda();
+    std::vector<int32_t> v{1, 2};
+    auto src = zt::from_blob(v.data(), {2}, zt::dtype(zt::kInt)).cuda();
+    EXPECT_THROW(dst.scatter_(0, idx, src), std::runtime_error);
+
+    auto src2 = zt::arange(0.0, 4.0, 1.0, zt::dtype(zt::kInt)).cuda();
+    std::vector<int64_t> sel2{0, -5};  // -5 < -size(4) = -4
+    auto idx2 = zt::from_blob(sel2.data(), {2}, zt::dtype(zt::kLong)).cuda();
+    EXPECT_THROW(src2.gather(0, idx2), std::runtime_error);
+}
+
+TEST(CudaIndex, ScatterValidNegativeAndEmptyDim) {
+    // In-range negatives still wrap on CUDA.
+    auto dst = zt::zeros({4}, zt::dtype(zt::kInt)).cuda();
+    std::vector<int64_t> sel{-1, -4};  // last and first element
+    auto idx = zt::from_blob(sel.data(), {2}, zt::dtype(zt::kLong)).cuda();
+    std::vector<int32_t> v{7, 9};
+    auto src = zt::from_blob(v.data(), {2}, zt::dtype(zt::kInt)).cuda();
+    dst.scatter_(0, idx, src);
+    auto h = dst.cpu();
+    EXPECT_EQ(h.data_ptr<int32_t>()[3], 7);  // -1 -> index 3
+    EXPECT_EQ(h.data_ptr<int32_t>()[0], 9);  // -4 -> index 0
+
+    // Zero-size dim rejects every index (PyTorch parity), CPU or CUDA.
+    auto dst0 = zt::zeros({0, 3}, zt::dtype(zt::kInt)).cuda();
+    std::vector<int64_t> sel0{0, 0, 0};
+    auto idx0 = zt::from_blob(sel0.data(), {1, 3}, zt::dtype(zt::kLong)).cuda();
+    std::vector<int32_t> v0{1, 2, 3};
+    auto src0 = zt::from_blob(v0.data(), {1, 3}, zt::dtype(zt::kInt)).cuda();
+    EXPECT_THROW(dst0.scatter_(0, idx0, src0), std::runtime_error);
+    EXPECT_THROW(dst0.gather(0, idx0), std::runtime_error);
 }
 
 // ── BFloat16 parity on CUDA: neg + min/max + copy-cast ────────────────────

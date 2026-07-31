@@ -49,7 +49,9 @@ TEST(DLPackTest, DtypePreservation) {
                   zt::kInt,
                   zt::kByte,
                   zt::kChar,
-                  zt::kBool};
+                  zt::kBool,
+                  zt::kHalf,
+                  zt::kBFloat16};
     for (auto dt : types) {
         auto orig = zt::ones({3}, zt::TensorOptions().dtype(dt));
         auto* dlmt = orig.ToDLPack();
@@ -216,6 +218,77 @@ TEST(DLPackTest, DoubleRoundTrip) {
     EXPECT_EQ(back.scalar_type(), zt::kDouble);
     auto diff = orig - back;
     EXPECT_DOUBLE_EQ(diff.mul(diff).sum().item<double>(), 0.0);
+}
+
+// ── spec-level dtype codes (external ABI is load-bearing) ───────────────
+// Consumers (NumPy/PyTorch/JAX) map code+bits to their own dtypes, so the
+// emitted codes must match upstream dlpack.h exactly: kDLBfloat == 4U,
+// kDLBool == 6U (NOT 4U — 4 is bfloat16, and kDLFloat/16 is float16).
+TEST(DLPackTest, DtypeCodesMatchSpec) {
+    auto bf16 = zt::ones({3}, zt::TensorOptions().dtype(zt::kBFloat16));
+    auto* dlmt_bf16 = bf16.ToDLPack();
+    EXPECT_EQ(dlmt_bf16->dl_tensor.dtype.code, kDLBfloat)
+        << "BFloat16 must be exported as kDLBfloat (4), not kDLFloat/16";
+    EXPECT_EQ(dlmt_bf16->dl_tensor.dtype.bits, 16);
+    dlmt_bf16->deleter(dlmt_bf16);
+
+    auto b = zt::ones({3}, zt::TensorOptions().dtype(zt::kBool));
+    auto* dlmt_b = b.ToDLPack();
+    EXPECT_EQ(dlmt_b->dl_tensor.dtype.code, kDLBool)
+        << "Bool must be exported as kDLBool (6), not kDLBfloat (4)";
+    EXPECT_EQ(dlmt_b->dl_tensor.dtype.bits, 8);
+    dlmt_b->deleter(dlmt_b);
+
+    // kDLBool/kDLBfloat are distinct codes from upstream.
+    EXPECT_NE(kDLBool, kDLBfloat);
+    EXPECT_EQ(kDLBfloat, 4U);
+    EXPECT_EQ(kDLBool, 6U);
+}
+
+// ── import foreign structs using the spec dtype codes ───────────────────
+TEST(DLPackTest, ImportSpecDtypeCodes) {
+    auto check_import = [](uint8_t code, uint8_t bits, zt::ScalarType want) {
+        int64_t shape[1] = {2};
+        int64_t strides[1] = {1};
+        float data[2] = {1.0F, 2.0F};
+        DLManagedTensorVersioned dlmt{};
+        dlmt.version.major = 1;
+        dlmt.dl_tensor.data = data;
+        dlmt.dl_tensor.device.device_type = kDLCPU;
+        dlmt.dl_tensor.device.device_id = 0;
+        dlmt.dl_tensor.ndim = 1;
+        dlmt.dl_tensor.dtype.code = code;
+        dlmt.dl_tensor.dtype.bits = bits;
+        dlmt.dl_tensor.dtype.lanes = 1;
+        dlmt.dl_tensor.shape = shape;
+        dlmt.dl_tensor.strides = strides;
+        dlmt.dl_tensor.byte_offset = 0;
+        dlmt.deleter = [](DLManagedTensorVersioned* self) { (void)self; };
+        auto t = zt::Tensor::FromDLPack(&dlmt);
+        EXPECT_EQ(t.scalar_type(), want) << "code=" << static_cast<int>(code)
+                                         << " bits=" << static_cast<int>(bits);
+    };
+
+    // A PyTorch/NumPy BF16 tensor (code 4 = kDLBfloat) must import as BFloat16,
+    // and a bool tensor (code 6 = kDLBool) as Bool.
+    check_import(4, 16, zt::kBFloat16);
+    check_import(6, 8, zt::kBool);
+}
+
+// ── BFloat16/Half round-trip is not confused ────────────────────────────
+TEST(DLPackTest, HalfVsBFloat16RoundTrip) {
+    auto h = zt::ones({4}, zt::TensorOptions().dtype(zt::kHalf));
+    auto* dlmt_h = h.ToDLPack();
+    EXPECT_EQ(dlmt_h->dl_tensor.dtype.code, kDLFloat);
+    EXPECT_EQ(dlmt_h->dl_tensor.dtype.bits, 16);
+    auto back_h = zt::Tensor::FromDLPack(dlmt_h);
+    EXPECT_EQ(back_h.scalar_type(), zt::kHalf);
+
+    auto b = zt::ones({4}, zt::TensorOptions().dtype(zt::kBFloat16));
+    auto* dlmt_b = b.ToDLPack();
+    EXPECT_EQ(dlmt_b->dl_tensor.dtype.code, kDLBfloat);
+    auto back_b = zt::Tensor::FromDLPack(dlmt_b);
+    EXPECT_EQ(back_b.scalar_type(), zt::kBFloat16);
 }
 
 // ── Int64 dtype round-trip ───────────────────────────────────────────────

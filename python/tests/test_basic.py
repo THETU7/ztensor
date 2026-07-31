@@ -632,6 +632,61 @@ class TestDLPack:
         assert get_name(cap) == b"dltensor_versioned"
         del cap  # deleter must run cleanly under the matched name
 
+    def test_dlpack_bool(self):
+        """Bool tensors exchange with NumPy as np.bool_ (spec code kDLBool=6).
+
+        Regression: the vendored dlpack.h used kDLBool=4 (which is actually
+        kDLBfloat per the spec), so NumPy rejected bool exports with
+        'Unsupported dtype in DLTensor'.
+        """
+        t = zt.full((2, 2), True, dtype=zt.bool)
+        t[0, 1] = False
+        t[1, 1] = False
+        arr = np.from_dlpack(t)
+        assert arr.dtype == np.bool_
+        np.testing.assert_array_equal(
+            arr, np.array([[True, False], [True, False]]))
+
+    def test_dlpack_bfloat16(self):
+        """BFloat16 is exported with the spec code kDLBfloat=4 (16 bits).
+
+        Regression: zt_dtype_to_dl mapped BFloat16 to kDLFloat/16 (i.e.
+        float16), so NumPy silently misread BF16 values as half precision
+        (1.5 -> 1.9375) without any error. The emitted code is locked below
+        (offset 52/53: code/bits of DLTensor.dtype inside the v1 struct); the
+        NumPy round-trip runs when the installed NumPy has bfloat16.
+        """
+        import ctypes
+        import struct
+        from ctypes import pythonapi, py_object, c_char_p, c_void_p
+        pythonapi.PyCapsule_GetPointer.restype = c_void_p
+        pythonapi.PyCapsule_GetPointer.argtypes = [py_object, c_char_p]
+        t = zt.full((2, 2), 1.5, dtype=zt.bfloat16)
+        cap = t.__dlpack__()
+        ptr = pythonapi.PyCapsule_GetPointer(cap, b"dltensor_versioned")
+        buf = ctypes.string_at(ptr, 64)
+        assert struct.unpack("<B", buf[52:53])[0] == 4  # kDLBfloat
+        assert struct.unpack("<B", buf[53:54])[0] == 16  # bits
+        del cap
+        if not hasattr(np, "bfloat16"):
+            return  # NumPy without bfloat16 rejects it (expected, not a bug)
+        arr = np.from_dlpack(t)
+        assert arr.dtype == np.bfloat16
+        np.testing.assert_array_equal(
+            arr, np.full((2, 2), np.float32(1.5), dtype=np.bfloat16))
+
+    def test_dlpack_zero_copy(self):
+        """The exported buffer is shared, not copied: writes through NumPy are
+        visible to the ztensor (and vice versa)."""
+        t = zt.arange(6, dtype=zt.float32).reshape((2, 3))
+        arr = np.from_dlpack(t)
+        arr[0, 0] = 42.0
+        # A second export reads the same underlying buffer.
+        arr2 = np.from_dlpack(t)
+        assert arr2[0, 0] == 42.0
+        # And the ztensor's own data reflects the mutation.
+        assert float(t[0, 0].item()) == 42.0
+
 
 # ---------------------------------------------------------------------------
 # Conversion / to

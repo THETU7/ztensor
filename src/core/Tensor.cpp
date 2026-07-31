@@ -2172,7 +2172,13 @@ Tensor stage_long_index(const Tensor& index, const Device& dev) {
 // CUDA path pays exactly one D2H sync — cheaper than racing the kernel and
 // debugging a corrupt write.
 void check_index_bounds(const Tensor& idx, int64_t dim_size, const char* op) {
-    if (dim_size <= 0 || idx.numel() == 0) return;
+    if (idx.numel() == 0) return;
+    // dim_size == 0 is handled by the loop below: [-0, 0) is empty, so every
+    // non-empty index is rejected (PyTorch parity). Skipping here would let
+    // the kernels divide by / write past a zero-element buffer.
+    // TODO(perf): this is a host-side O(numel) scan plus (on CUDA) one D2H
+    // sync per call. Fine for a minimal library; a kernel-side check would
+    // avoid serializing large gathers/scatters.
     const Tensor h = idx.is_cpu() ? idx : idx.to(Device(kCPU));
     const auto* p = h.data_ptr<int64_t>();
     const int64_t n = h.numel();
@@ -2600,14 +2606,15 @@ ScalarType dl_dtype_to_zt(const DLDataType& dt) {
         case kDLFloat:
             switch (dt.bits) {
                 case 16:
-                    return ScalarType::Half;  // DLPack doesn't distinguish
-                                              // Half/BFloat16 well
+                    return ScalarType::Half;
                 case 32:
                     return ScalarType::Float;
                 case 64:
                     return ScalarType::Double;
             }
             break;
+        case kDLBfloat:
+            return dt.bits == 16 ? ScalarType::BFloat16 : ScalarType::Undefined;
         case kDLInt:
             switch (dt.bits) {
                 case 8:
@@ -2670,7 +2677,7 @@ DLDataType zt_dtype_to_dl(ScalarType st) {
             dt.bits = 16;
             break;
         case ScalarType::BFloat16:
-            dt.code = kDLFloat;
+            dt.code = kDLBfloat;  // spec code 4; kDLFloat/16 would be Half
             dt.bits = 16;
             break;
         case ScalarType::Float:
@@ -2725,9 +2732,10 @@ DLManagedTensorVersioned* Tensor::ToDLPack() const {
     auto* dlmt = new DLManagedTensorVersioned;
     std::memset(dlmt, 0, sizeof(*dlmt));
 
-    // DLPack 1.x ABI (DLPackVersion has only major/minor — no patch). The
-    // consumer reads the capsule name "dltensor_versioned" + this version to
-    // decide the struct layout; it MUST be {1, 0} for the v1.x ABI above.
+    // DLPack 1.x ABI. The vendored dlpack.h is DLPack 1.2, but we advertise
+    // the conservative minimum {1, 0}: the leading fields of the v1.x struct
+    // (through `flags`) are ABI-stable across all 1.x minors, and older
+    // consumers (NumPy/PyTorch) reject producers whose minor exceeds theirs.
     dlmt->version.major = 1;
     dlmt->version.minor = 0;
     dlmt->flags =
@@ -2825,29 +2833,9 @@ Tensor Tensor::FromDLPack(const DLManagedTensorVersioned* dlmt) {
 
 Tensor Tensor::FromDLPack(const DLManagedTensor* dlmt) {
     ZT_CHECK(dlmt != nullptr, "FromDLPack(v0): nullptr argument");
-    // Wrap the v0 struct as v1 for the main implementation.
-    DLManagedTensorVersioned dlmt_v1;
-    std::memset(&dlmt_v1, 0, sizeof(dlmt_v1));
-    dlmt_v1.version.major = 0;
-    dlmt_v1.version.minor = 6;
-    dlmt_v1.dl_tensor = dlmt->dl_tensor;
-    dlmt_v1.manager_ctx = dlmt->manager_ctx;
-    // Adapt v0 deleter (takes DLManagedTensor*) to v1 signature.
-    dlmt_v1.deleter = [](DLManagedTensorVersioned* self) {
-        // We need to reconstruct the original v0 struct to call its deleter.
-        // The v0 dl_tensor and manager_ctx were copied; build a temp v0 struct.
-        DLManagedTensor v0;
-        v0.dl_tensor = self->dl_tensor;
-        v0.manager_ctx = self->manager_ctx;
-        // We don't have the original v0 deleter stored here... we stored it
-        // in a side channel. See below.
-    };
-    // This v0 compat path requires careful deleter handling. For simplicity,
-    // we capture the v0 deleter in a context pointer.
-    // NOTE: This compat path is simplified — we store the v0 deleter in
-    // manager_ctx by wrapping both.
-
-    // Better approach: store both v0 pointer and v0 deleter in the context.
+    // Wrap the v0 memory in a Blob whose deleter invokes the v0 deleter
+    // exactly once on the ORIGINAL struct. v0 strides are in BYTES (unlike
+    // v1's elements), so they are divided by the element size below.
     struct V0Context {
         const DLManagedTensor* original;
     };

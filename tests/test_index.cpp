@@ -612,6 +612,36 @@ TEST(IndexEnh, ScatterAcceptsValidNegativeIndex) {
     EXPECT_EQ(p[0], 9);  // -4 -> index 0
 }
 
+// A zero-size dimension accepts no indices at all (PyTorch parity): skipping
+// the check here would let the kernels divide by / write past a zero-element
+// buffer.
+TEST(IndexEnh, ScatterRejectsEmptyDim) {
+    auto dst = zt::zeros({0, 3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 0, 0};  // any value is invalid on size-0 dim
+    auto idx = zt::from_blob(sel.data(), {1, 3}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{1, 2, 3};
+    auto src = zt::from_blob(v.data(), {1, 3}, zt::dtype(zt::kInt));
+    EXPECT_THROW(dst.scatter_(0, idx, src), std::runtime_error);
+}
+
+TEST(IndexEnh, GatherRejectsEmptyDim) {
+    auto src = zt::empty({0, 3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{0, 0, 0};
+    auto idx = zt::from_blob(sel.data(), {1, 3}, zt::dtype(zt::kLong));
+    EXPECT_THROW(src.gather(0, idx), std::runtime_error);
+}
+
+// An EMPTY index on an empty dimension is a no-op, not an error.
+TEST(IndexEnh, EmptyDimEmptyIndexNoOp) {
+    auto dst = zt::zeros({0, 3}, zt::dtype(zt::kInt));
+    std::vector<int64_t> sel{};
+    auto idx = zt::from_blob(sel.data(), {0, 3}, zt::dtype(zt::kLong));
+    std::vector<int32_t> v{};
+    auto src = zt::from_blob(v.data(), {0, 3}, zt::dtype(zt::kInt));
+    EXPECT_NO_THROW(dst.scatter_(0, idx, src));
+    EXPECT_NO_THROW(dst.gather(0, idx));
+}
+
 // ── index_fill_ / index_copy_ (forwarded to index_put_) ───────────────────
 TEST(IndexEnh, IndexFillScalarAdvanced) {
     auto b = zt::zeros({2, 3}, zt::dtype(zt::kInt));

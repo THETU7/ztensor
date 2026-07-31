@@ -58,3 +58,7 @@ docs/latex/
 /coverage/
 /coverage_html/
 /coverage.json
+
+# Python
+__pycache__/
+*.pyc
