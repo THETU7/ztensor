@@ -1,0 +1,57 @@
+#!/usr/bin/env sh
+# .githooks/pre-commit
+#
+# Format staged C++ sources with clang-format before every commit.
+#
+# Enable (one-time, per clone):
+#   git config core.hooksPath .githooks
+#
+# Behavior:
+#   - Only STAGED C++-related files (.h/.hpp/.hh/.cc/.cpp/.cxx/.cu/.cuh)
+#     are formatted in place; the formatted results are re-staged so the
+#     commit contains them. Unstaged / non-C++ files are untouched.
+#   - clang-format auto-discovers the repo's .clang-format (run from the
+#     repo root).
+#   - Binary resolution: $CLANG_FORMAT override, then /usr/bin/clang-format
+#     (this project's sandbox shadows bare `clang-format` with a broken
+#     AppImage shim), then whatever is on $PATH.
+#   - Skip: SKIP_CLANG_FORMAT=1 git commit, or `git commit --no-verify`.
+
+set -eu
+
+if [ "${SKIP_CLANG_FORMAT:-0}" = "1" ]; then
+    exit 0
+fi
+
+top="$(git rev-parse --show-toplevel)"
+cd "$top"
+
+format_bin="${CLANG_FORMAT:-}"
+if [ -z "$format_bin" ] && [ -x /usr/bin/clang-format ]; then
+    format_bin=/usr/bin/clang-format
+fi
+if [ -z "$format_bin" ]; then
+    format_bin="$(command -v clang-format 2>/dev/null || true)"
+fi
+if [ -z "$format_bin" ]; then
+    echo "pre-commit: clang-format not found; skipping formatting" >&2
+    exit 0
+fi
+
+# Staged paths that look like C/CUDA sources.
+files="$(git diff --cached --name-only -- \
+    '*.h' '*.hpp' '*.hh' '*.cc' '*.cpp' '*.cxx' '*.cu' '*.cuh')"
+[ -z "$files" ] && exit 0
+
+for f in $files; do
+    # Deleted files appear in the staged list; skip anything not on disk.
+    [ -f "$f" ] || continue
+    if ! "$format_bin" -i "$f"; then
+        echo "pre-commit: clang-format failed on $f" >&2
+        exit 1
+    fi
+    git add -- "$f"
+    echo "pre-commit: formatted $f"
+done
+
+exit 0

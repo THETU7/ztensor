@@ -103,6 +103,27 @@ env -i PATH=/usr/bin:/bin HOME=$HOME /usr/bin/cmake --build build --target cover
 # → per-file region/line/branch/function table printed to stdout
 ```
 
+### Pre-commit formatting hook (clang-format)
+
+`.githooks/pre-commit` formats every **staged** C++/CUDA source
+(`.h/.hpp/.hh/.cc/.cpp/.cxx/.cu/.cuh`) with `clang-format -i` and re-stages
+it, so a commit never introduces unformatted code. Enable per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+- Binary resolution: `$CLANG_FORMAT` override → `/usr/bin/clang-format` (this
+  sandbox shadows bare `clang-format` with a broken AppImage shim) →
+  whatever is on `$PATH`.
+- Skip one commit: `SKIP_CLANG_FORMAT=1 git commit`, or
+  `git commit --no-verify`.
+- Files that were never clang-format-clean get **fully** reformatted the
+  first time a commit touches them (e.g. `python/ztensor_python.cpp` as of
+  `2c3912e`) — expect one larger diff, then the file stays clean. The
+  `clang-format --dry-run -Werror` gate in "When extending the library" still
+  applies.
+
 ## Code layout
 
 ```
