@@ -3,8 +3,9 @@
 // Out-of-line definitions for the per-thread CUDA stream helpers declared in
 // CUDAStreamContext.h.  Compiled only under BUILD_CUDA_MODULE (NVCC).
 
-#include "core/cuda/CUDAEventPool.h"
 #include "ztensor/zt/cuda/Stream.h"
+
+#include "core/cuda/CUDAEventPool.h"
 
 namespace zt {
 namespace cuda {

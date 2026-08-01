@@ -1107,10 +1107,9 @@ TEST(BFloat16Test, TensorFill) {
 }
 
 TEST(BFloat16Test, ScalarTypeTraits) {
-    static_assert(
-        std::is_same<zt::ScalarTypeToCppType<zt::kBFloat16>::type,
-                     zt::BFloat16>::value,
-        "");
+    static_assert(std::is_same<zt::ScalarTypeToCppType<zt::kBFloat16>::type,
+                               zt::BFloat16>::value,
+                  "");
     EXPECT_EQ(zt::CppTypeToScalarType<zt::BFloat16>::value, zt::kBFloat16);
     EXPECT_TRUE(zt::isFloatingType(zt::kBFloat16));
     EXPECT_TRUE(zt::isSignedType(zt::kBFloat16));
@@ -1119,9 +1118,8 @@ TEST(BFloat16Test, ScalarTypeTraits) {
 }
 
 TEST(BFloat16Test, Reduction) {
-    auto a =
-        zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0f)),
-                 zt::dtype(zt::kBFloat16));
+    auto a = zt::full(
+        {2, 3}, zt::Scalar(zt::BFloat16(2.0f)), zt::dtype(zt::kBFloat16));
     auto s = a.sum();
     EXPECT_EQ(s.scalar_type(), zt::kBFloat16);
     EXPECT_FLOAT_EQ(static_cast<float>(s.item<zt::BFloat16>()), 12.0f);
@@ -1509,8 +1507,8 @@ TEST(CudaHalf, Reduction) {
 
 TEST(CudaHalf, CopyWithCast) {
     // Half (CUDA) -> Float (CPU) cross-device copy with cast.
-    auto src = zt::full({4}, zt::Scalar(zt::Half(3.5F)), zt::dtype(zt::kHalf))
-                   .cuda();
+    auto src =
+        zt::full({4}, zt::Scalar(zt::Half(3.5F)), zt::dtype(zt::kHalf)).cuda();
     auto dst = zt::empty({4}, zt::dtype(zt::kFloat));
     dst.copy_(src);
     ASSERT_TRUE(dst.is_cpu());
@@ -1531,8 +1529,8 @@ TEST(CudaBFloat16, Arithmetic) {
 
 TEST(CudaBFloat16, FillAndSum) {
     auto t =
-        zt::full({2, 3}, zt::Scalar(zt::BFloat16(3.0F)),
-                 zt::dtype(zt::kBFloat16))
+        zt::full(
+            {2, 3}, zt::Scalar(zt::BFloat16(3.0F)), zt::dtype(zt::kBFloat16))
             .cuda();
     auto s = t.sum().cpu();
     EXPECT_EQ(s.scalar_type(), zt::kBFloat16);

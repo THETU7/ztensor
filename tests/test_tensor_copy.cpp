@@ -24,7 +24,8 @@ TEST(TensorCopy, CloneIsIndependent) {
     auto b = a.clone();
     EXPECT_EQ(b.scalar_type(), a.scalar_type());
     EXPECT_EQ(b.numel(), a.numel());
-    EXPECT_NE(b.data_ptr<int32_t>(), a.data_ptr<int32_t>());  // different buffers
+    EXPECT_NE(b.data_ptr<int32_t>(),
+              a.data_ptr<int32_t>());  // different buffers
 
     b.data_ptr<int32_t>()[0] = 99;
     EXPECT_EQ(a.data_ptr<int32_t>()[0], 1);   // a unchanged
@@ -84,8 +85,8 @@ TEST(TensorCopy, CopyWithCastFloatToInt) {
 }
 
 TEST(TensorCopy, CopyWithCastLongToInt) {
-    auto src = zt::full({2}, zt::Scalar(static_cast<int64_t>(42)),
-                        zt::dtype(zt::kLong));
+    auto src = zt::full(
+        {2}, zt::Scalar(static_cast<int64_t>(42)), zt::dtype(zt::kLong));
     auto dst = zt::empty({2}, zt::dtype(zt::kInt));
     dst.copy_(src);
     EXPECT_EQ(dst.data_ptr<int32_t>()[0], 42);

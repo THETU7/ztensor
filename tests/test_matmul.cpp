@@ -145,10 +145,10 @@ TEST(MatMul, MMDtypeRejected) {
 TEST(MatMul, MMBFloat16) {
     // BFloat16 inputs: CPU computes in float, writes back BFloat16. 2*3=6 per
     // cell. BF16 has ~2 decimal digits of precision.
-    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
-                      zt::dtype(zt::kBFloat16));
-    auto b = zt::full({3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
-                      zt::dtype(zt::kBFloat16));
+    auto a = zt::full(
+        {2, 3}, zt::Scalar(zt::BFloat16(2.0F)), zt::dtype(zt::kBFloat16));
+    auto b = zt::full(
+        {3, 4}, zt::Scalar(zt::BFloat16(3.0F)), zt::dtype(zt::kBFloat16));
     auto c = a.mm(b);
     EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
     const auto* p = c.data_ptr<zt::BFloat16>();
@@ -196,10 +196,10 @@ TEST(MatMul, BMM3DOnly) {
 
 TEST(MatMul, BMMBFloat16) {
     // BFloat16 batched matmul: 2 batches of {2,3} @ {3,4} = {2,4}.
-    auto a = zt::full({2, 2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
-                      zt::dtype(zt::kBFloat16));
-    auto b = zt::full({2, 3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
-                      zt::dtype(zt::kBFloat16));
+    auto a = zt::full(
+        {2, 2, 3}, zt::Scalar(zt::BFloat16(2.0F)), zt::dtype(zt::kBFloat16));
+    auto b = zt::full(
+        {2, 3, 4}, zt::Scalar(zt::BFloat16(3.0F)), zt::dtype(zt::kBFloat16));
     auto c = a.bmm(b);
     EXPECT_EQ(c.scalar_type(), zt::kBFloat16);
     ASSERT_EQ(c.dim(), 3);
@@ -323,10 +323,10 @@ TEST(MatMul, MatMul1DMatVec) {
 
 TEST(MatMul, MatMulBFloat16) {
     // BFloat16 matmul 2D: {2,3} @ {3,4} using arange-like values.
-    auto a = zt::full({2, 3}, zt::Scalar(zt::BFloat16(2.0F)),
-                      zt::dtype(zt::kBFloat16));
-    auto b = zt::full({3, 4}, zt::Scalar(zt::BFloat16(3.0F)),
-                      zt::dtype(zt::kBFloat16));
+    auto a = zt::full(
+        {2, 3}, zt::Scalar(zt::BFloat16(2.0F)), zt::dtype(zt::kBFloat16));
+    auto b = zt::full(
+        {3, 4}, zt::Scalar(zt::BFloat16(3.0F)), zt::dtype(zt::kBFloat16));
     auto c = a.matmul(b);
     ASSERT_EQ(c.dim(), 2);
     EXPECT_EQ(c.size(0), 2);

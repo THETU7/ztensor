@@ -7,11 +7,10 @@
 #include <stdexcept>
 #include <string>
 
-#include "ztensor/zt/Device.h"
-#include "ztensor/zt/utility/Log.h"
-
 #include "ztensor/zt/cuda/Exception.h"
 #include "ztensor/zt/cuda/Guard.h"
+#include "ztensor/zt/Device.h"
+#include "ztensor/zt/utility/Log.h"
 
 namespace zt {
 namespace cuda {

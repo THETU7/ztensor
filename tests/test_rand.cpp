@@ -36,8 +36,8 @@ TEST(RandTest, PhiloxDifferentSeeds) {
     e1(o1);
     e2(o2);
     // Extremely unlikely to collide.
-    bool same = (o1[0] == o2[0] && o1[1] == o2[1] &&
-                 o1[2] == o2[2] && o1[3] == o2[3]);
+    bool same =
+        (o1[0] == o2[0] && o1[1] == o2[1] && o1[2] == o2[2] && o1[3] == o2[3]);
     EXPECT_FALSE(same);
 }
 
@@ -47,8 +47,8 @@ TEST(RandTest, PhiloxDifferentCounters) {
     zt::PhiloxEngine::Output o1, o2;
     e1(o1);
     e2(o2);
-    bool same = (o1[0] == o2[0] && o1[1] == o2[1] &&
-                 o1[2] == o2[2] && o1[3] == o2[3]);
+    bool same =
+        (o1[0] == o2[0] && o1[1] == o2[1] && o1[2] == o2[2] && o1[3] == o2[3]);
     EXPECT_FALSE(same);
 }
 

@@ -175,8 +175,7 @@ TEST_F(BinaryMathTest, Where) {
     auto x = zt::full({4}, zt::Scalar(1.0F), zt::dtype(zt::kFloat));
     auto y = zt::full({4}, zt::Scalar(2.0F), zt::dtype(zt::kFloat));
     auto r = zt::Tensor::where(cond, x, y);
-    for (int i = 0; i < 4; ++i)
-        EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 1.0F);
+    for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 1.0F);
 }
 
 TEST_F(BinaryMathTest, WhereMixedCond) {
@@ -192,8 +191,7 @@ TEST_F(BinaryMathTest, WhereBroadcast) {
     auto x = zt::full({3}, zt::Scalar(7.0F), zt::dtype(zt::kFloat));
     auto y = zt::full({3}, zt::Scalar(8.0F), zt::dtype(zt::kFloat));
     auto r = zt::Tensor::where(cond, x, y);
-    for (int i = 0; i < 3; ++i)
-        EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 7.0F);
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(r.data_ptr<float>()[i], 7.0F);
 }
 
 // ── clamp ──────────────────────────────────────────────────────────────────

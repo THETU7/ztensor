@@ -87,7 +87,7 @@ TEST(TensorAssignment, MoveConstructor) {
 TEST(TensorAssignment, DefaultTensorProperties) {
     zt::Tensor t;
     EXPECT_FALSE(t.defined());
-    EXPECT_EQ(t.dim(), 1);         // shape_ = {0}
+    EXPECT_EQ(t.dim(), 1);  // shape_ = {0}
     EXPECT_EQ(t.size(0), 0);
     EXPECT_EQ(t.numel(), 0);
     EXPECT_EQ(t.scalar_type(), zt::kUndefined);
