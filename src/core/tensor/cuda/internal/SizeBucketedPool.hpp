@@ -22,7 +22,7 @@
 // Modeled on LichtFeld-Studio's SizeBucketedPool.
 //
 // This header is visible only when BUILD_CUDA_MODULE is enabled
-// (same guard discipline as CUDAUtils.h / CUDAEventPool.h).
+// (same guard discipline as the public zt/cuda/{Exception,Guard,Stream}.h).
 
 #pragma once
 
