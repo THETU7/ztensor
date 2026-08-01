@@ -41,7 +41,9 @@ IncludeCategories:
   # C++ standard headers
   - Regex: '^<[^/]+>$'
     Priority: 2
-  # Other libraries (e.g. spdlog, fmt)
+  # Other libraries (e.g. Eigen, spdlog, fmt)
+  - Regex: '^<Eigen/.*>'
+    Priority: 3
   - Regex: '^<spdlog/.*>'
     Priority: 3
   - Regex: '^<fmt/.*>'
