@@ -33,13 +33,13 @@
 #include <string>
 #include <vector>
 
+#include "ztensor/zt/cuda/Guard.h"  // cuda::Synchronize
 #include "ztensor/zt/Device.h"
 #include "ztensor/zt/Tensor.h"
 #include "ztensor/zt/TensorFactories.h"
 
 #include "core/cuda/CUDAEventPool.h"
 #include "core/cuda/CudaMemoryPool.h"
-#include "core/cuda/CUDAUtils.h"  // cuda::Synchronize
 #include "core/MemoryManager.h"
 #include "core/tensor/cuda/internal/GPUSlabAllocator.hpp"
 #include "core/tensor/cuda/internal/SizeBucketedPool.hpp"
