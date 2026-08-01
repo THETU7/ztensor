@@ -32,13 +32,33 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ----------------------------------------------------------------------------
 # Options
 # ----------------------------------------------------------------------------
-option(BUILD_CUDA_MODULE    "Build the CUDA backend (requires NVIDIA toolkit)" OFF)
-option(BUILD_TESTS          "Build unit tests"                                     ON)
-option(BUILD_EXAMPLES       "Build examples"                                        ON)
-option(BUILD_PYTHON_MODULE  "Build pybind11 Python module (requires pybind11)"     OFF)
+# Overridable defaults. When ztensor is embedded as a CMake subdirectory (e.g.
+# the zproj integration), the parent project sets e.g.
+# BUILD_CUDA_MODULE_DEFAULT=ON / BUILD_TESTS_DEFAULT=OFF before the
+# add_subdirectory() call; standalone, the defaults below apply.
+if(NOT DEFINED BUILD_CUDA_MODULE_DEFAULT)
+    set(BUILD_CUDA_MODULE_DEFAULT OFF)
+endif()
+if(NOT DEFINED BUILD_TESTS_DEFAULT)
+    set(BUILD_TESTS_DEFAULT ON)
+endif()
+if(NOT DEFINED BUILD_EXAMPLES_DEFAULT)
+    set(BUILD_EXAMPLES_DEFAULT ON)
+endif()
+if(NOT DEFINED BUILD_PYTHON_MODULE_DEFAULT)
+    set(BUILD_PYTHON_MODULE_DEFAULT OFF)
+endif()
+if(NOT DEFINED ZT_WARNINGS_AS_ERRORS_DEFAULT)
+    set(ZT_WARNINGS_AS_ERRORS_DEFAULT ON)
+endif()
+
+option(BUILD_CUDA_MODULE    "Build the CUDA backend (requires NVIDIA toolkit)" ${BUILD_CUDA_MODULE_DEFAULT})
+option(BUILD_TESTS          "Build unit tests"                                     ${BUILD_TESTS_DEFAULT})
+option(BUILD_EXAMPLES       "Build examples"                                        ${BUILD_EXAMPLES_DEFAULT})
+option(BUILD_PYTHON_MODULE  "Build pybind11 Python module (requires pybind11)"     ${BUILD_PYTHON_MODULE_DEFAULT})
 option(ZT_ENABLE_SANITIZER  "Enable Address/UndefinedBehaviorSanitizer (Clang/GCC)" OFF)
 option(ZT_ENABLE_COVERAGE   "Enable clang source-based coverage report (Clang only)" OFF)
-option(ZT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors"                    ON)
+option(ZT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors"                    ${ZT_WARNINGS_AS_ERRORS_DEFAULT})
 
 # ----------------------------------------------------------------------------
 # CUDA backend (opt-in)
@@ -69,8 +89,12 @@ find_package(spdlog CONFIG REQUIRED)
 # ----------------------------------------------------------------------------
 # Eigen (header-only; backs the CPU matmul GEMM).
 # Always required — the CPU MatMul kernel maps Eigen over contiguous memory.
+# When embedded in a parent project that already provides Eigen3::Eigen (e.g.
+# zproj's vendored Eigen), reuse that target instead of finding a system copy.
 # ----------------------------------------------------------------------------
-find_package(Eigen3 CONFIG REQUIRED)
+if(NOT TARGET Eigen3::Eigen)
+    find_package(Eigen3 CONFIG REQUIRED)
+endif()
 
 # ----------------------------------------------------------------------------
 # CUDA toolkit (only needed for the cuBLAS link path).

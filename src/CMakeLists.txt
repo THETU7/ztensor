@@ -4,24 +4,24 @@
 
 # Public headers.
 set(_zt_public_headers
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Macros.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Half.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/BFloat16.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/ScalarType.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Scalar.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Layout.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/MemoryFormat.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Device.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorOptions.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/ArrayRef.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/SmallVector.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Blob.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Tensor.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorKey.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/TensorFactories.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/Generator.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/dlpack.h
-    ${CMAKE_SOURCE_DIR}/include/ztensor/zt/utility/Log.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Macros.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Half.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/BFloat16.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/ScalarType.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Scalar.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Layout.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/MemoryFormat.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Device.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/TensorOptions.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/ArrayRef.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/SmallVector.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Blob.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Tensor.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/TensorKey.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/TensorFactories.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/Generator.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/dlpack.h
+    ${PROJECT_SOURCE_DIR}/include/ztensor/zt/utility/Log.h
 )
 
 # Core sources (compiled in every build; CUDA sources added below).
@@ -104,16 +104,18 @@ endif()
 
 target_include_directories(ztensor
     PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
     PRIVATE
-        ${CMAKE_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/src
 )
 
 # Eigen: header-only, used by the CPU matmul kernel. SYSTEM include silences
 # Eigen's own warnings under -Werror without weakening the project's flags.
-target_include_directories(ztensor SYSTEM PRIVATE
-    ${EIGEN3_INCLUDE_DIR})
+if(EIGEN3_INCLUDE_DIR)
+    target_include_directories(ztensor SYSTEM PRIVATE
+        ${EIGEN3_INCLUDE_DIR})
+endif()
 
 # spdlog: consumers of public Log.h also need it -> PUBLIC.
 target_link_libraries(ztensor PUBLIC spdlog::spdlog)
@@ -146,4 +148,4 @@ target_compile_definitions(ztensor PUBLIC
 zt_target_set_warnings(ztensor)
 
 # Group the public headers in IDEs.
-source_group(TREE ${CMAKE_SOURCE_DIR}/include FILES ${_zt_public_headers})
+source_group(TREE ${PROJECT_SOURCE_DIR}/include FILES ${_zt_public_headers})
