@@ -382,3 +382,22 @@ TEST(EigenConvert, FromVectorRowMajorMatrixBatch) {
     EXPECT_TRUE(out[0].isApprox(ms[0]));
     EXPECT_TRUE(out[1].isApprox(ms[1]));
 }
+
+// ===========================================================================
+// Device handling
+// ===========================================================================
+// to_vector / to_matrix read data_ptr() into host memory (memcpy / Eigen::Map);
+// a device pointer would crash. They reject a CUDA tensor up front. from_blob
+// tags the view's device without touching the GPU, so this runs GPU-less and
+// in CPU-only builds alike.
+TEST(EigenConvert, RejectsCudaTensor) {
+    float buf[6] = {1, 2, 3, 4, 5, 6};
+    auto cuda_t = zt::from_blob(
+        buf, {2, 3}, zt::dtype(zt::kFloat).device(zt::Device(zt::kCUDA)));
+    ASSERT_FALSE(cuda_t.is_cpu());
+    EXPECT_THROW(zt::eigen::to_vector<Vec3f>(cuda_t), std::runtime_error);
+    EXPECT_THROW(zt::eigen::to_matrix<Matrix3f>(cuda_t), std::runtime_error);
+    // Sanity: the same data on CPU still converts fine.
+    auto cpu_t = zt::from_blob(buf, {2, 3}, zt::dtype(zt::kFloat));
+    EXPECT_NO_THROW(zt::eigen::to_vector<Vec3f>(cpu_t));
+}
