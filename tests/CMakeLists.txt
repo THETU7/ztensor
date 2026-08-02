@@ -52,11 +52,12 @@ set(ZT_TEST_SOURCES
     test_rand.cpp
     test_scan.cpp
     test_dlpack.cpp
+    test_eigen_convert.cpp
     test_cuda.cpp
 )
 
 add_executable(zt_sanity_test ${ZT_TEST_SOURCES})
-target_link_libraries(zt_sanity_test PRIVATE zt::ztensor GTest::gtest)
+target_link_libraries(zt_sanity_test PRIVATE zt::ztensor zt::ztensor_eigen GTest::gtest)
 target_include_directories(zt_sanity_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 zt_target_set_warnings(zt_sanity_test)
 

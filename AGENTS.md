@@ -31,7 +31,7 @@ changes). AGENTS.md is the quick-start companion; DESIGN.md is the spec.
 | 3. CPU operators | ✅ done | `ParallelFor`, `Dispatch.h`, `Indexer`, elementwise/reduction op quartet (`Op{.h,.cpp,CPU.cpp}`) |
 | 4. CUDA backend | ✅ done | `MemoryManagerCUDA`, public `zt/cuda/{Exception,Guard,Stream}.h` (check macros, `CUDAScopedDevice`, stream helpers), `ParallelForCUDA` (grid-stride `ElementWiseKernel_`), per-op `OpCUDA.cu`, `Tensor::cuda()`/`to(Device)`, CPU↔CUDA `copy_`/cast |
 | 5. Polish | 🔶 almost done | indexing (`TensorKey`/`index`/`index_put_`/`operator[]`, CPU+CUDA, bool masks via `NonZero`); Half/BFloat16 (§8.5.B, ✅ done); matmul/mm/bmm/addmm (§8.5.A, ✅ done — Eigen CPU + cuBLAS CUDA); rand (§8.5.C, ✅ done — Philox); DLPack (§8.5.D, ✅ done); MemoryManagerCached (§8.5.E, ✅ done — four-tier cache allocator + multi-stream infra); **still open**: Python bindings (§8.5.F, pybind11) |
-| 6. Operator extensions | 🔶 in progress | §8.6.A unary/binary math (✅ done, `35d6530`); §8.6.B reduction/accumulation (✅ done, `20d0a92`); §8.6.C construction/concat (✅ done, `d18ad82`); §8.6.D index enhancements (✅ done — `Ellipsis`/`NewAxis`/`index_add_`/`scatter_`/`scatter_add_`/`gather`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`/`nonzero`/`argwhere`; new `kernel/Scatter` quartet; fixed `NonZeroCUDA` ndim≥2 shape bug); **still open**: §8.6.E BFloat16 matmul (`check_matmul_dtype` still rejects BF16), §8.6.F Python bindings (pybind11, no `python/` dir yet). See DESIGN.md §8.6 for the per-sub-item plan. |
+| 6. Operator extensions | 🔶 in progress | §8.6.A unary/binary math (✅ done, `35d6530`); §8.6.B reduction/accumulation (✅ done, `20d0a92`); §8.6.C construction/concat (✅ done, `d18ad82`); §8.6.D index enhancements (✅ done — `Ellipsis`/`NewAxis`/`index_add_`/`scatter_`/`scatter_add_`/`gather`/`index_fill_`/`index_copy_`/`masked_fill_`/`masked_select`/`nonzero`/`argwhere`; new `kernel/Scatter` quartet; fixed `NonZeroCUDA` ndim≥2 shape bug); **still open**: §8.6.E BFloat16 matmul (`check_matmul_dtype` still rejects BF16), §8.6.F Python bindings (pybind11, no `python/` dir yet). See DESIGN.md §8.6 for the per-sub-item plan. Separately, §8.7 Eigen interop opt-in module (`zt::ztensor_eigen`, vector + matrix conversion) shipped alongside phase 6 (✅ done). |
 
 Check the phase-4/phase-5 acceptance criteria in DESIGN.md §8/§11 before
 treating anything as done.
@@ -129,6 +129,7 @@ git config core.hooksPath .githooks
 ```
 include/ztensor/zt/   public headers (Tensor.h, TensorKey.h, Blob.h, TensorFactories.h, Macros.h, ...)
 include/ztensor/zt/cuda/  public CUDA host helpers, all `#ifdef BUILD_CUDA_MODULE`-gated: Exception.h (`ZT_CUDA_CHECK`/`ZT_CUDA_GET_LAST_ERROR`), Guard.h (`CUDAScopedDevice` + cuda device helpers), Stream.h (per-thread current stream, `CUDAStreamGuard`, `GetStream`/`GetDefaultStream`; modeled on c10/cuda)
+include/ztensor/zt/eigen/  OPTIONAL Eigen interop, header-only, opt-in via the separate `zt::ztensor_eigen` CMake target (keeps Eigen PRIVATE in the core `ztensor` target): `EigenConvert.h` — `Vec2f/Vec3f/Vec2d/Vec3d` + `Matrix2/3/4{f,d}`/`MatrixX{f,d}` aliases; `from_vector`/`to_vector` over `std::vector<E>` (column-vector element → 2-D `{N,Rows}`, matrix element → 3-D `{N,Rows,Cols}`, rank adapts to the element); `from_matrix`/`to_matrix` for a single matrix (zero-copy strided view of any direct-access expr — plain `Matrix`/`Map`/`Block`/`Transpose`); strides derived from `sizeof(E)` so over-aligned Eigen types stay correct, ColMajor expressed via strides (data never transposed)
 src/core/             Tensor.cpp, Blob.cpp, MemoryManager.{h,cpp} (internal header)
 src/core/cuda/         CUDAUtils.cpp — out-of-line impls for zt/cuda/{Exception,Guard}.h (`__ThrowCudaError`, cuda device helpers, `CUDAScopedDevice`)
 src/core/cuda/         CUDAStreamContext.cpp — out-of-line impls for zt/cuda/Stream.h (thread-local current stream + `CUDAStreamGuard` + `WaitForStream`; phase 5 §8.5.E E-1)
@@ -401,8 +402,9 @@ the public `zt/zt/Macros.h`.
 
 ## Testing
 
-Tests live under `tests/`, split by module into 12 `.cpp` files that all
-compile into a single `zt_sanity_test` binary (GoogleTest, pulled in via
+Tests live under `tests/`, split by module into per-module `.cpp` files
+(currently 21 in `tests/CMakeLists.txt`, plus 2 CUDA-only) that all compile
+into a single `zt_sanity_test` binary (GoogleTest, pulled in via
 `find_package(GTest CONFIG REQUIRED)` against the system install — there is
 **no** FetchContent/vendored copy).
 
@@ -428,6 +430,7 @@ each case as its own ctest entry.
 | `test_cuda.cpp` | CUDA backend (`#ifdef BUILD_CUDA_MODULE`): device transfer, factories, arithmetic, fill, copy cast, reductions, CUDA indexing, CUDA Half/BFloat16, CUDA matmul (mm/bmm/matmul/addmm, native Half) |
 | `test_cuda_memory_pool.cpp` | CUDA cache allocator (§8.5.E, `#ifdef BUILD_CUDA_MODULE`): `CudaStream.*`, `CudaEventPool.*`, `CudaMemPool.*` (hit-rate, slab/bucket routing, multi-stream reuse, release_stream lifecycle, env disable, PrintStats) |
 | `test_cuda_stream.cpp` | CUDA per-thread stream + event pool (§8.5.E E-1/E-2, `#ifdef BUILD_CUDA_MODULE`): `CudaStream.*` (default stream, guard RAII, nested guards), `CudaEventPool.*` (reuse, bridgeStreams, shutdown) |
+| `test_eigen_convert.cpp` | Optional Eigen interop (`zt::eigen`, links `zt::ztensor_eigen`): vector `from_vector`/`to_vector` round-trips (Vec2f/3f/2d/3d), zero-copy view vs owning-move, `Vec2d` over-alignment stride adaptation; matrix `from_matrix` (ColMajor/RowMajor/Dynamic/Transpose/Block/strided-Map views) + `to_matrix` round-trips (fixed/dynamic, size/dim rejection); batch `std::vector<Matrix>` ↔ 3-D round-trips (incl. RowMajor element); dtype/shape rejection (25 cases) |
 
 Add new tests in the file that matches the module being tested. Run via
 `ctest --test-dir build` or directly with `./build/tests/zt_sanity_test`.

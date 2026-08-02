@@ -980,6 +980,19 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | **风险** | ① Python 引用计数与 Blob 生命周期（Tensor 被 GC 时 Blob 释放——pybind11 默认持有 by value，Blob 在 Python 持有 Tensor 期间存活，正确）。② GIL 与 OpenMP `parallel for` 的交互（OpenMP worker 线程在 GIL 内 OK，但不能回调 Python）。③ ABI：pybind11 编译用的 Python 版本要与运行时一致（CMake `find_package(Python3 COMPONENTS Development)`）。④ CI 无 Python 时默认 OFF 不破坏纯 C++ 构建。 |
 | **验收** | `python/tests/test_basic.py`（pytest）：`import ztensor; zt.ones((2,3))`；`t[1, :]` 切片；`t @ t.T`（依赖 matmul 子项）；`numpy.from_dlpack(t)` 往返；§8.6.A-E 新算子的 Python 侧 smoke test。CI 仅在 `BUILD_PYTHON_MODULE=ON` 时跑。 |
 
+#### §8.7 — Eigen 互操作（可选 opt-in 模块，期 6 并行追加）
+
+为点云等场景提供 `std::vector<Eigen::VectorN*>` ↔ `zt::Tensor` 互转，且**不污染 core 公共 API**。
+
+| 项 | 说明 |
+|---|---|
+| **范围** | 头文件 `include/ztensor/zt/eigen/EigenConvert.h`（header-only）：① 向量别名 `Vec2f/Vec3f/Vec2d/Vec3d`；② 矩阵别名 `Matrix2/3/4{f,d}` + 动态 `MatrixXf/MatrixXd`；③ `from_vector(const std::vector<E>&)`（零拷贝视图）、`from_vector(std::vector<E>&&)`（move 入 Blob，拥有式）、`to_vector<E>(const Tensor&)`（深拷贝出），`E` 为任意固定大小 Eigen 型——列向量元素得 2-D `{N,Rows}`、矩阵元素得 3-D `{N,Rows,Cols}`，同一模板按元素自适应秩；④ `from_matrix(const MatrixBase&)`（单个矩阵零拷贝 strided 视图，支持 plain `Matrix`/`Map`/`Block`/`Transpose` 等任意 direct-access 表达式）、`to_matrix<MatrixType>(const Tensor&)`（深拷贝出，定/动态皆可）。全部委托给 `zt::from_blob` + `Tensor` 访问器，不触及 ztensor 内部。 |
+| **依赖/构建** | Eigen 本就是 hard 依赖（§8.5.A）。新增独立 INTERFACE 目标 `zt::ztensor_eigen`（`zt::` 别名），`target_link_libraries(... INTERFACE zt::ztensor Eigen3::Eigen)`；core `ztensor` 目标仍 `PRIVATE` 链 Eigen。消费者按需链 `zt::ztensor_eigen` 才在头文件里看到 Eigen，子目录嵌入不强制父项目暴露 Eigen。无新 `.cpp`、无新构建选项。 |
+| **对齐安全（核心不变式）** | per-element stride 由 `sizeof(Vec)` 推导，**绝不**假设等于 `Rows*sizeof(Scalar)`。`std::vector<Vec>` 元素间距恒为 `sizeof(Vec)` 字节（`alignas` padding 已折进 `sizeof`），故张量精确描述真实布局：`Vec3f/3d/2f` 密集（连续）；过度对齐型（如 AVX 下 `Vector2d`，`sizeof` 可达 32）则张量自然非连续且 stride 正确。无需 `Eigen::aligned_allocator`（C++17 `std::allocator` 对 over-aligned 类型走 aligned `operator new`）。 |
+| **实现要点** | ① `from_vector`：`from_blob(v.data(), {n,Rows} 或 {n,Rows,Cols}, {sizeof(E)/sizeof(Scalar), …}, dtype<Scalar>())`（stride 单位是元素，不变式 6；矩阵元素的 row/col stride 由 `E::IsRowMajor` 推导，ColMajor 得 `{1,Rows}`、RowMajor 得 `{Cols,1}`）；move 重载把 vector 堆分配后用 deleter 持有（不变式 3 的 "moved std::vector" 模式）。② `to_vector`：先 `ZT_CHECK` dtype/shape，必要时 `contiguous()`；向量元素密集型走 `memcpy` 标量载荷（经 `Scalar*` 避 `-Wnontrivial-memcall`）、过度对齐带 padding 型逐元素拷贝活跃分量；矩阵元素逐块以 row-major `Eigen::Map` 赋值（Eigen 自动转存储序）。③ `from_matrix`：零拷贝 strided 视图，直接取 Eigen 自身的 `e.rowStride()`/`e.colStride()`（已含存储序，无需外加 outer/inner→row/col 推导）。**Transpose 机制（实测确认）**：`.data()` 指向同一缓冲、`outerStride()`/`innerStride()` **数值不变**（缓冲物理布局未变），仅 `RowMajorBit` 翻转；`rowStride`/`colStride` 由翻转后的存储序位推导——转置时原 leading-dimension（=rows）自动重映射为 row stride，故 `{rows,cols}` 视图读出即转置。`.data()`/`rowStride()`/`colStride()` 均在 `m.derived()`（具体 CRTP DirectAccess 叶）上调，`MatrixBase` 基类无这些方法。④ `to_matrix`：`contiguous()` 后以 row-major map 赋值入目标型，定尺寸校验行/列数。 |
+| **风险/约束** | 唯一陷阱是第三方向（本模块不提供）：对 **ztensor 自己 malloc 的内存**（`MemoryManager` 仅 16 字节对齐）构造固定大小可向量化 `Eigen::Map<Aligned>`（如 `Map<Vector4d>`，AVX 要 32 字节）会 UB。规避：用 `Eigen::Unaligned` 或 Dynamic map（即 §8.5.A matmul 的做法）。 |
+| **验收** | `tests/test_eigen_convert.cpp` 的 `EigenConvert.*`（25 项）：向量往返数值一致、视图零拷贝（`data_ptr == v.data()`）、owning-move 在源 vector 销毁后仍有效、`Vec2d` stride 随 AVX padding 自适应、dtype/shape 不匹配抛异常；矩阵 `from_matrix` 覆盖 ColMajor/RowMajor/Dynamic/Transpose/**Block/带 stride Map**（strided 视图正确）、`to_matrix` 定/动态往返 + 尺寸/维度校验、`std::vector<Matrix>` 批量 ↔ 3-D 往返（含 `Matrix4f` stride 自适应与 **RowMajor 元素** `{9,3,1}` 连续布局）；`static_assert(sizeof(Vec3d)==24 && sizeof(Vec3f)==12 && sizeof(Matrix3d)==72 && sizeof(Matrix4d)==128)`。CPU/clang `-Werror` 全绿，全套 576 项通过。 |
+
 ---
 
 ## 9. 关键设计取舍小结
@@ -1004,6 +1017,7 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 | §8.5.E：stream-tag + `bridgeStreams`（非 DeferredFreeQueue 轮询） | 主路径无 host sync、无轮询；事件边纯 GPU 侧；`DeferredFreeQueue` 仅周期回收驱动内存（每 100 次 alloc） |
 | §8.5.E：per-thread current stream | 4 个现有 `cuda::GetStream()` 调用点零改动即升级；多流基础设施解锁未来 CUDA graph / kernel overlap |
 | §8.5.E：env 开关 `ZT_DISABLE_CUDA_CACHE` | ASan / 诊断 / 对照基准时退回直 `cudaMalloc`/`cudaFree`，透明性可证 |
+| §8.7：Eigen 互转放独立 opt-in 目标 `zt::ztensor_eigen` | core `ztensor` 保持 `PRIVATE` 链 Eigen，子目录嵌入不强制父项目暴露 Eigen；按需 `from_vector`/`to_vector`（`std::vector<E>` 批量，向量→2-D、矩阵→3-D，`sizeof(E)`-stride 不变式保证 over-aligned 安全，无需 `Eigen::aligned_allocator`）与 `from_matrix`/`to_matrix`（单个矩阵零拷贝 strided 视图，ColMajor/RowMajor/Transpose 经 stride 表达、绝不转置数据） |
 
 ---
 
