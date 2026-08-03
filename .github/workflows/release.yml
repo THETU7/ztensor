@@ -35,12 +35,14 @@ jobs:
           CIBW_ARCHS: x86_64
           CIBW_SKIP: "*-musllinux* *_i686"
           # Pin the manylinux_2_28 (AlmaLinux 8) image so the auditwheel repair
-          # platform tag below is always consistent with the container.
-          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28_x86_64
+          # platform tag below is always consistent with the container. Must be
+          # the full quay.io path — a bare "manylinux_2_28_x86_64" makes docker
+          # pull from Docker Hub, which fails (the image lives on quay.io).
+          CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_28_x86_64
           # Eigen is build-only (PRIVATE header-only, baked into the .so).
-          # eigen3-devel lives in EPEL, which the pypa image ships enabled;
-          # if it is ever missing, enable CRB first (friction watch A.3).
-          CIBW_BEFORE_ALL: "dnf install -y eigen3-devel"
+          # eigen3-devel is in EPEL (AlmaLinux 8); if the pypa image ships
+          # without it, enable CRB first (friction watch A.3) and retry.
+          CIBW_BEFORE_ALL: "dnf install -y eigen3-devel || (dnf install -y 'dnf-command(config-manager)' && dnf config-manager --set-enabled crb && dnf install -y eigen3-devel)"
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --plat manylinux_2_28_x86_64 -w {dest_dir} {wheel}"
           CIBW_TEST_REQUIRES: "pytest numpy"
           CIBW_TEST_COMMAND: "python -m pytest {project}/python/tests/test_basic.py -q"
@@ -65,11 +67,11 @@ jobs:
             -DZT_USE_VENDORED_SPDLOG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON \
             -DZT_INSTALL_CXX=ON -DCMAKE_INSTALL_PREFIX=/opt/ztensor
           cmake --build build --parallel
-          # /opt/ztensor is root-owned on GHA runners, so the explicit
-          # install needs sudo. It is a validation step only — CPack installs
-          # into its own staging dir, and the tarball is relocatable (the
-          # absolute prefix never leaks into the archive).
-          sudo cmake --install build
+          # No separate `cmake --install` here: CPack runs the install rules
+          # itself (its internal preinstall step), and a standalone sudo
+          # install would leave a root-owned build/install_manifest.txt that
+          # CPack (running as the runner user) cannot overwrite. The tarball
+          # is relocatable — the absolute prefix never leaks into the archive.
           (cd build && cpack -G "TGZ;ZIP")
       - uses: actions/upload-artifact@v4
         with:
