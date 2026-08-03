@@ -82,13 +82,30 @@ jobs:
     needs: [wheels, cpp-tarball]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          # git-cliff needs the full history and all tags to compute the
+          # release range (commits since the previous tag).
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Generate release notes (git-cliff)
+        run: |
+          # Pin the same git-cliff version as the dev toolchain (2.13.1);
+          # prebuilt glibc binary from the official GitHub release.
+          curl -sSfL -o git-cliff.tar.gz \
+            "https://github.com/orhun/git-cliff/releases/download/v2.13.1/git-cliff-2.13.1-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf git-cliff.tar.gz
+          # --latest: latest tag's section only (works for both tag pushes and
+          # manual dispatch). --strip header: drop the "# Changelog" preamble so
+          # the body starts with "## [version] - date".
+          git-cliff-2.13.1/git-cliff --latest --strip header -o release-notes.md
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           files: |
             artifacts/wheel/*.whl
             artifacts/cpp-tarball/*.tar.gz
             artifacts/cpp-tarball/*.zip
-          generate_release_notes: true
