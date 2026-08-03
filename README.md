@@ -40,6 +40,23 @@ cmake -B build -DBUILD_CUDA_MODULE=ON -DCMAKE_CUDA_ARCHITECTURES=native
 cmake --build build
 ```
 
+## Python wheels
+
+Distributable manylinux wheels (CPU + CUDA 11.8) are built inside a local
+`manylinux-cu118` podman image, repaired with `auditwheel`, and smoke-tested:
+
+```bash
+scripts/ci/build_wheels.sh both
+# CPU:  wheelhouse/ztensor-0.1.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+# CUDA: wheelhouse/ztensor-0.1.0+cu118-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+```
+
+The CUDA wheel carries a `+cu118` PEP 440 local tag so the two can coexist.
+Both expose a flat top-level module — `import ztensor` is unchanged. auditwheel
+tags each with its full glibc range (`manylinux_2_27…2_28`); the CUDA wheel
+bundles the CUDA runtime libs (~430 MB) for a self-contained install — shrinking
+it via `--exclude` + `nvidia-*-cu11` runtime deps is the documented follow-up.
+
 ## Development
 
 ```bash

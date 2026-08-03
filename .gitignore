@@ -62,3 +62,9 @@ docs/latex/
 # Python
 __pycache__/
 *.pyc
+
+# Wheel / packaging artifacts (scripts/ci/build_wheels.sh)
+wheelhouse/
+dist/
+*.whl
+*.egg-info/
