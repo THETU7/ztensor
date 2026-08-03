@@ -82,6 +82,53 @@ GCC 16.1 (g++-15 also installed for the CUDA host), CUDA 13.3 (RTX 5060 Ti,
 `sm_120`), clang-format / clang-tidy, git-cliff 2.13.1, spdlog 1.15.3
 (system-installed).
 
+### Python wheel builds (local CI, podman)
+
+`scripts/ci/build_wheels.sh [cpu|cuda|both]` builds distributable manylinux
+wheels inside `localhost/manylinux-cu118:8.10` (AlmaLinux 8, gcc 8.5, CUDA
+11.8, Python 3.12): deps are pre-baked in the image (spdlog + eigen devel,
+scikit-build-core + pybind11 + numpy + pytest; patchelf ≥0.14 — AlmaLinux 8's
+EPEL only ships 0.12, so `build_inner.sh` pip-installs a modern one and the
+base image should too), a recent spdlog is vendored via FetchContent (the
+image's spdlog 1.5 / fmt 6.2 is too old for `Log.h`'s `fmt::format_string`),
+each wheel is `auditwheel repair --plat manylinux_2_28_x86_64`'d (which emits
+the wheel's full glibc compatibility range — typically `manylinux_2_27…2_28`),
+then smoke-tested in a throwaway `--system-site-packages` venv (`import
+ztensor`, `pytest python/tests` — that flag inherits the image's pytest+numpy
+so no network install is needed). The CUDA build has no GPU available, so
+CUDA-op tests run on the GPU box separately; import + CPU ops (120 tests) are
+exercised in-container.
+
+Two portability fixes exist solely for the gcc 8.5 baseline (the dev build is
+clang-first and unaffected):
+
+- `Tensor`'s defaulted **copy ctor has no `noexcept`** — gcc ≤ 8 *deletes* a
+  defaulted special member whose explicit exception-spec is stronger than the
+  implicit one (the implicit copy is potentially-throwing, since `SmallVector`
+  copy heap-allocates). Dropping it is also safer (a throwing copy propagates
+  instead of `std::terminate`-ing through a violated `noexcept`).
+- The **unary-`+`-on-a-function idiom is avoided** in `UnaryEWCPU.cpp`
+  (`fn<T>` rather than `+fn<T>`) — gcc 8 rejects unary `+` on a function; the
+  function-pointer return type already performs the decay.
+
+And two for the CUDA 11.8 baseline (the dev build is on CUDA 13.3; both fixes
+expand to the original code there, so it is unaffected):
+
+- `MatMulCUDA.cu` calls cuBLAS through **`ZT_CUBLAS_GEMM_EX` /
+  `ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX`** macros that select the 64-bit-index
+  `*_64` API on CUDA ≥ 12 and the classic int API on older toolkits (the `_64`
+  variants shipped in CUDA 12.0). On ≥ 12 the macros are the `_64` symbols; on
+  11.8 they are the classic ones and the `int64_t` dims narrow to `int`.
+- `ReductionCUDA.cu`'s `__half` / `__nv_bfloat16` NaN checks widen to float
+  and use **`isnan(__half2float(v))` / `isnan(__bfloat162float(v))`** rather
+  than `__hisnan` — `__hisnan` is `__device__`-only on CUDA < 12, so the
+  `__host__ __device__` `is_nan` helper can't call it. A half/bf16 is NaN iff
+  its float widening is, so this is equivalent and portable.
+
+`VERSION` may carry a PEP 440 local tag (`0.1.0+cu118` for the CUDA wheel);
+`CMakeLists.txt` strips the `+local` suffix before `project(VERSION …)` while
+the wheel's regex metadata provider reads the full string.
+
 ### Coverage report (clang source-based, opt-in)
 
 `ZT_ENABLE_COVERAGE=ON` adds clang's `-fprofile-instr-generate

@@ -221,6 +221,10 @@ PYBIND11_MODULE(ztensor, m) {
     m.doc() =
         "ztensor: a minimal C++17 CPU + CUDA tensor library (no autograd)";
 
+    // ZT_VERSION is a PUBLIC compile def on the zt::ztensor target
+    // (src/CMakeLists.txt), so the bound string mirrors the project version.
+    m.attr("__version__") = ZT_VERSION;
+
     // =========================================================================
     // ScalarType constants
     // =========================================================================

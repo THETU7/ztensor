@@ -52,3 +52,12 @@ if(Python3_Interpreter_FOUND AND BUILD_TESTS)
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         LABELS "python")
 endif()
+
+# ----------------------------------------------------------------------------
+# Wheel packaging (scikit-build-core)
+# ----------------------------------------------------------------------------
+# Only exercised under `cmake --install` (the wheel build path). Installs the
+# extension module to the install-prefix root so `import ztensor` resolves to
+# ztensor.<soext> at the wheel root. Harmless to dev/in-tree builds (install
+# rules never run unless `cmake --install` is invoked).
+install(TARGETS ztensor_py LIBRARY DESTINATION .)

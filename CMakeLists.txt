@@ -4,9 +4,15 @@
 
 cmake_minimum_required(VERSION 3.18)
 
-# Read version from a single source of truth.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _zt_version LIMIT_COUNT 1)
-string(STRIP "${_zt_version}" _zt_version)
+# Read version from a single source of truth. VERSION may carry a PEP 440
+# local-version tag (e.g. "0.1.0+cu118" for the CUDA wheel) — the wheel build
+# reads the FULL string via scikit-build-core's regex metadata provider
+# (pyproject.toml). CMake's project(VERSION ...) only accepts
+# major.minor.patch[.tweak], so split off any "+local" suffix here; the dev
+# build's VERSION has no suffix and is unaffected.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _zt_version_raw LIMIT_COUNT 1)
+string(STRIP "${_zt_version_raw}" _zt_version_raw)
+string(REGEX REPLACE "\\+.*$" "" _zt_version "${_zt_version_raw}")
 if(NOT _zt_version)
     set(_zt_version "0.1.0")
 endif()
@@ -59,6 +65,7 @@ option(BUILD_PYTHON_MODULE  "Build pybind11 Python module (requires pybind11)"  
 option(ZT_ENABLE_SANITIZER  "Enable Address/UndefinedBehaviorSanitizer (Clang/GCC)" OFF)
 option(ZT_ENABLE_COVERAGE   "Enable clang source-based coverage report (Clang only)" OFF)
 option(ZT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors"                    ${ZT_WARNINGS_AS_ERRORS_DEFAULT})
+option(ZT_INSTALL_CXX       "Install libztensor + headers + CMake config (CPack/release path)" OFF)
 
 # ----------------------------------------------------------------------------
 # CUDA backend (opt-in)
@@ -84,7 +91,30 @@ include(ZtCoverage)
 # ----------------------------------------------------------------------------
 # spdlog (system-installed, compiled static library)
 # ----------------------------------------------------------------------------
-find_package(spdlog CONFIG REQUIRED)
+# Some CI bases (e.g. AlmaLinux 8) only ship spdlog 1.5 / fmt 6.2, which is
+# too old for Log.h's fmt::format_string (needs fmt >= 7). When the system
+# copy is insufficient, ZT_USE_VENDORED_SPDLOG FetchContents a recent static
+# spdlog with its bundled fmt instead. Default OFF so the validated dev build
+# (system spdlog) is unchanged; the wheel build turns it on.
+option(ZT_USE_VENDORED_SPDLOG
+       "FetchContent a recent spdlog (bundled fmt) instead of find_package" OFF)
+if(ZT_USE_VENDORED_SPDLOG)
+    include(FetchContent)
+    FetchContent_Declare(
+        spdlog
+        URL https://github.com/gabime/spdlog/archive/refs/tags/v1.15.1.tar.gz
+        URL_HASH SHA256=25c843860f039a1600f232c6eb9e01e6627f7d030a2ae5e232bdd3c9205d26cc
+    )
+    # Static + bundled fmt: no external fmt dependency, and the static lib is
+    # linked into ztensor so the wheel ships no libspdlog/libfmt.
+    set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(SPDLOG_FMT_EXTERNAL OFF CACHE BOOL "" FORCE)
+    set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(spdlog)
+else()
+    find_package(spdlog CONFIG REQUIRED)
+endif()
 
 # ----------------------------------------------------------------------------
 # Eigen (header-only; backs the CPU matmul GEMM).
@@ -109,6 +139,13 @@ endif()
 # Library & subdirectories
 # ----------------------------------------------------------------------------
 add_subdirectory(src)
+
+if(ZT_INSTALL_CXX)
+    # C++ install/export rules + CPack packaging. Gated OFF by default so the
+    # wheel build (scikit-build-core runs `cmake --install`) never ships the
+    # C++ artifacts (libztensor.a + headers + cmake config) inside a wheel.
+    include(Packaging)
+endif()
 
 if(BUILD_EXAMPLES)
     add_subdirectory(examples)
@@ -142,4 +179,5 @@ message(STATUS "  Warnings as errors    : ${ZT_WARNINGS_AS_ERRORS}")
 message(STATUS "  Sanitizers            : ${ZT_ENABLE_SANITIZER}")
 message(STATUS "  Coverage              : ${ZT_ENABLE_COVERAGE}")
 message(STATUS "  Python module         : ${BUILD_PYTHON_MODULE}")
+message(STATUS "  Install C++ package   : ${ZT_INSTALL_CXX}")
 message(STATUS "")

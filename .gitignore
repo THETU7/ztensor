@@ -10,6 +10,9 @@ CMakeFiles/
 cmake_install.cmake
 Makefile
 *.cmake.in
+# Except the packaging template, which is a committed source file
+# (configure_package_config_file input, cmake/Packaging.cmake).
+!cmake/ztensorConfig.cmake.in
 
 # Compiled objects
 *.o
@@ -62,3 +65,9 @@ docs/latex/
 # Python
 __pycache__/
 *.pyc
+
+# Wheel / packaging artifacts (scripts/ci/build_wheels.sh)
+wheelhouse/
+dist/
+*.whl
+*.egg-info/

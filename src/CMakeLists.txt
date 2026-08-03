@@ -135,6 +135,16 @@ endif()
 find_package(OpenMP QUIET)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(ztensor PRIVATE OpenMP::OpenMP_CXX)
+    # The .a leaves OpenMP symbols unresolved -> consumers must link it too.
+    # For STATIC libs CMake auto-propagates PRIVATE deps as $<LINK_ONLY:...> into
+    # the exported interface; spelling it out explicitly keeps the requirement
+    # correct even if the library ever becomes SHARED (where PRIVATE deps are
+    # not propagated at all). $<LINK_ONLY:> avoids dragging OpenMP's includes
+    # onto consumers (no public header includes OpenMP). CMake >= 3.13; project
+    # min is 3.18. Keeping this makes enabling OpenMP in the release tarball a
+    # one-flag flip (Packaging.cmake records ZT_CONFIG_HAS_OPENMP for the
+    # installed config).
+    target_link_libraries(ztensor INTERFACE $<LINK_ONLY:OpenMP::OpenMP_CXX>)
 endif()
 
 target_compile_features(ztensor PUBLIC cxx_std_17)

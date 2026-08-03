@@ -1,0 +1,65 @@
+# ---------------------------------------------------------------------------
+# ztensor Python wheel build (scikit-build-core).
+#
+# The C++/CUDA project is built by the existing top-level CMakeLists.txt; this
+# file only wraps it as an installable Python wheel. The dev (in-tree) build is
+# unaffected — this is a separate, packaging-only entry point.
+#
+# Build (CPU + CUDA wheels are driven by scripts/ci/build_wheels.sh, which
+# passes per-build -D defines through --config-settings):
+#   pip wheel . --no-deps -w wheelhouse/ \
+#       --config-settings=cmake.define.BUILD_CUDA_MODULE=ON
+#
+# Notes:
+#   * BUILD_PYTHON_MODULE is forced ON here (it defaults OFF for the C++ build).
+#   * The extension module is a single flat .so installed at the wheel root, so
+#     `import ztensor` is unchanged (no ztensor/ package dir). wheel.packages=[]
+#     tells scikit-build-core there is no package directory to discover.
+#   * Version is read from the single-source-of-truth VERSION file.
+# ---------------------------------------------------------------------------
+
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12",
+           "cmake>=3.18", "ninja"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "ztensor"
+dynamic = ["version"]
+description = "A minimal C++17 CPU + CUDA tensor library (no autograd)."
+readme = "README.md"
+requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/THETU7/ztensor"
+
+[tool.scikit-build]
+# Flat single-module wheel: no package directory, just ztensor.<soext> at root.
+wheel.packages = []
+
+[tool.scikit-build.cmake.define]
+# Always-on for wheel builds: build the pybind11 module, skip tests/examples,
+# and don't let gcc-specific warnings fail the package build (the dev build is
+# clang-first and keeps ZT_WARNINGS_AS_ERRORS=ON).
+BUILD_PYTHON_MODULE = "ON"
+BUILD_TESTS = "OFF"
+BUILD_EXAMPLES = "OFF"
+ZT_WARNINGS_AS_ERRORS = "OFF"
+# Vendored spdlog keeps the wheel self-contained: the manylinux base images
+# ship spdlog 1.5 / fmt 6.2, too old for Log.h (needs fmt >= 7). The local
+# podman path also passes this via CLI (now redundant there — harmless).
+ZT_USE_VENDORED_SPDLOG = "ON"
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "VERSION"
+# VERSION holds a bare version line (e.g. "0.1.0" or "0.1.0+cu118"), not a
+# `name = "value"` assignment, so override scikit-build-core's default regex.
+# `result` defaults to "{value}", the named group below.
+regex = "(?P<value>[0-9][0-9A-Za-z.+~-]*)"
