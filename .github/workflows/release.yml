@@ -1,0 +1,92 @@
+# ----------------------------------------------------------------------------
+# ztensor release pipeline (v1: CPU only on GitHub).
+#
+#   Track A — CPU-only manylinux Python wheel via cibuildwheel.
+#   Track B — CPU-only static C++ tarball (libztensor.a + headers + CMake
+#             config) via CPack.
+#
+# Tagged pushes (`v*`) build both tracks and attach the artifacts to a GitHub
+# Release. No PyPI publishing. CUDA wheels stay local-only via
+# scripts/ci/build_wheels.sh (unchanged).
+# ----------------------------------------------------------------------------
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  wheels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install cibuildwheel
+      - name: Build CPU wheel
+        run: cibuildwheel --output-dir wheelhouse
+        env:
+          CIBW_BUILD: cp312-manylinux_x86_64
+          CIBW_ARCHS: x86_64
+          CIBW_SKIP: "*-musllinux* *_i686"
+          # Pin the manylinux_2_28 (AlmaLinux 8) image so the auditwheel repair
+          # platform tag below is always consistent with the container.
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28_x86_64
+          # Eigen is build-only (PRIVATE header-only, baked into the .so).
+          # eigen3-devel lives in EPEL, which the pypa image ships enabled;
+          # if it is ever missing, enable CRB first (friction watch A.3).
+          CIBW_BEFORE_ALL: "dnf install -y eigen3-devel"
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --plat manylinux_2_28_x86_64 -w {dest_dir} {wheel}"
+          CIBW_TEST_REQUIRES: "pytest numpy"
+          CIBW_TEST_COMMAND: "python -m pytest {project}/python/tests/test_basic.py -q"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: wheelhouse/*.whl
+
+  cpp-tarball:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libspdlog-dev libeigen3-dev
+      - name: Configure, build, install, package
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_CUDA_MODULE=OFF -DBUILD_PYTHON_MODULE=OFF \
+            -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DZT_WARNINGS_AS_ERRORS=OFF \
+            -DZT_USE_VENDORED_SPDLOG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON \
+            -DZT_INSTALL_CXX=ON -DCMAKE_INSTALL_PREFIX=/opt/ztensor
+          cmake --build build --parallel
+          # /opt/ztensor is root-owned on GHA runners, so the explicit
+          # install needs sudo. It is a validation step only — CPack installs
+          # into its own staging dir, and the tarball is relocatable (the
+          # absolute prefix never leaks into the archive).
+          sudo cmake --install build
+          (cd build && cpack -G "TGZ;ZIP")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpp-tarball
+          path: build/ztensor-*.*
+
+  release:
+    needs: [wheels, cpp-tarball]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/wheel/*.whl
+            artifacts/cpp-tarball/*.tar.gz
+            artifacts/cpp-tarball/*.zip
+          generate_release_notes: true

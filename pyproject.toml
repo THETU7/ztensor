@@ -19,7 +19,8 @@
 # ---------------------------------------------------------------------------
 
 [build-system]
-requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12",
+           "cmake>=3.18", "ninja"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -50,6 +51,10 @@ BUILD_PYTHON_MODULE = "ON"
 BUILD_TESTS = "OFF"
 BUILD_EXAMPLES = "OFF"
 ZT_WARNINGS_AS_ERRORS = "OFF"
+# Vendored spdlog keeps the wheel self-contained: the manylinux base images
+# ship spdlog 1.5 / fmt 6.2, too old for Log.h (needs fmt >= 7). The local
+# podman path also passes this via CLI (now redundant there — harmless).
+ZT_USE_VENDORED_SPDLOG = "ON"
 
 [tool.scikit-build.metadata.version]
 provider = "scikit_build_core.metadata.regex"
