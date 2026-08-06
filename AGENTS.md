@@ -82,6 +82,50 @@ GCC 16.1 (g++-15 also installed for the CUDA host), CUDA 13.3 (RTX 5060 Ti,
 `sm_120`), clang-format / clang-tidy, git-cliff 2.13.1, spdlog 1.15.3
 (system-installed).
 
+### AMD GPU (HIP/ROCm) build
+
+The HIP backend is **mutually exclusive with CUDA** (`BUILD_CUDA_MODULE AND
+BUILD_HIP_MODULE` is a `FATAL_ERROR`) and reuses the CUDA source tree exactly:
+the 14 `.cu` kernels are compiled as HIP (`set_source_files_properties(...
+LANGUAGE HIP)`), and `include/ztensor/zt/cuda/Vendor.h` is a vendor-selection
+shim that, under `BUILD_HIP_MODULE`, `#define`s every `cuda*`/`cublas*` symbol
+to its `hip*`/`hipblas*` equivalent and includes `<hip/hip_runtime.h>` +
+`<hipblas/hipblas.h>`. To keep every existing `#ifdef BUILD_CUDA_MODULE`
+dispatch shim and public header compiling unchanged, the HIP build **also
+defines `BUILD_CUDA_MODULE`** (in `src/CMakeLists.txt`) — so `BUILD_CUDA_MODULE`
+means "the GPU/CUDA-source backend is on", and `BUILD_HIP_MODULE` additionally
+means "compile those sources as HIP". Modeled on ggml's `ggml-hip` (no hipify).
+
+HIP is **built inside the `localhost/ztensor-rocm:7.14` podman image**, not on
+the bare host — ROCm's hip-clang, hipBLAS/rocBLAS, and CMake config packages
+are all there and the host has none of them. The host does have the AMD GPU
+(Radeon 760M, gfx1103) reachable via `/dev/kfd` + `/dev/dri/renderD12[89]`,
+which is used only for *running* the tests:
+
+```bash
+podman run --rm \
+    --device /dev/kfd --device /dev/dri/renderD128 --device /dev/dri/renderD129 \
+    --security-opt label=disable --group-add keep-groups \
+    --env HSA_OVERRIDE_GFX_VERSION=11.0.3 \
+    -v "$PWD:/work:Z" -w /work localhost/ztensor-rocm:7.14 \
+    bash -c 'cmake -B build-rocm -DBUILD_HIP_MODULE=ON \
+                  -DCMAKE_HIP_ARCHITECTURES=native -DBUILD_TESTS=ON \
+                  -DZT_WARNINGS_AS_ERRORS=OFF && \
+              cmake --build build-rocm -j$(nproc) && \
+              ctest --test-dir build-rocm --output-on-failure'
+```
+
+`HSA_OVERRIDE_GFX_VERSION=11.0.3` is required for the gfx1103 iGPU (RDNA3 is
+not on ROCm's official target list; `11.0.3` is the closest gfx1100-class
+variant and the kernels are built `native` = gfx1103 anyway). Use
+`-DGPU_TARGETS=gfxNNNN;...` (or `-DAMDGPU_TARGETS=...`) instead of `native` to
+target a specific set; both forward to `CMAKE_HIP_ARCHITECTURES`. Pass
+`-DZT_WARNINGS_AS_ERRORS=OFF`: the HIP sources get no warning flags
+(`ZtWarnings.cmake`'s NVCC-only flags are gated behind `BUILD_CUDA_MODULE`,
+which is false as a *CUDA* enable here), and hip-clang emits a few benign
+notes. Verified: 666/666 ctests pass on gfx1103 (hipBLAS GEMM fp16/bf16/float/
+double, reductions, elementwise, memory pool, events, streams, H2D/D2H).
+
 ### Python wheel builds (local CI, podman)
 
 `scripts/ci/build_wheels.sh [cpu|cuda|both]` builds distributable manylinux
@@ -128,6 +172,43 @@ expand to the original code there, so it is unaffected):
 `VERSION` may carry a PEP 440 local tag (`0.1.0+cu118` for the CUDA wheel);
 `CMakeLists.txt` strips the `+local` suffix before `project(VERSION …)` while
 the wheel's regex metadata provider reads the full string.
+
+#### ROCm (HIP) wheel
+
+`scripts/ci/build_wheels_rocm.sh` → `build_inner_rocm.sh` builds a separate
+ROCm wheel inside `localhost/ztensor-rocm:7.14` (Ubuntu 22.04, glibc 2.35, ROCm
+7.14, Python 3.12 — **not** the AlmaLinux/CUDA image). Same scikit-build-core
+flow, adapted for ROCm:
+
+- Version `0.1.0+rocm714` (PEP 440 local tag, trap-restored `VERSION`).
+- `BUILD_HIP_MODULE=ON`, default `GPU_TARGETS=gfx90a;gfx942;gfx1030;gfx1100`
+  (MI200/MI300 + RDNA2/3 dGPUs; override via env). Kernels compile for any
+  listed gfx target with **no GPU present** — a device is only needed to *run*.
+- `auditwheel repair --plat manylinux_2_35_x86_64` (glibc 2.35 base ⇒ 2_35).
+
+**The ROCm wheel bundles no ROCm libraries** — only `ztensor.<so>` plus
+`libgomp` (vendored spdlog/fmt are static). `build_inner_rocm.sh` enumerates
+the ROCm sonames the module links (`ldd | grep /opt/rocm/lib`) and passes each
+to `auditwheel --exclude`, leaving them external. A matching **system ROCm 7.x
+install is required at runtime** (PyTorch/JAX ROCm wheels do the same). Two
+reasons bundling is wrong here:
+
+- `auditwheel`'s soname-rewrite runs `patchelf --set-soname` on every bundled
+  lib, and patchelf ≤ 0.18 (every pip-installable version) corrupts the large
+  ROCm ELFs (librocblas et al.): "the PHDR segment is not covered by a LOAD
+  segment", and the libs then fail to load at import. (`--set-rpath` alone is
+  safe; only `--set-soname` corrupts. The fix is in patchelf ≥ 0.18, not on
+  PyPI.) `--set-rpath`-only would be safe but pointless given the next point.
+- Bundling pulls in the transitive JIT chain behind `libamdhip64` — 143 MB
+  `libLLVM` + 102 MB `libclang-cpp` + `libamd_comgr` — that ztensor never uses
+  (kernels are pre-compiled per gfx target, never JIT'd at runtime). A bundled
+  wheel would be ~800 MB instead of 1.5 MB.
+
+The in-container smoke test is CPU-only (`import ztensor` + `test_basic.py`,
+120 tests, `LD_LIBRARY_PATH=/opt/rocm/lib`). HIP-op tests run out-of-band on the
+GPU box via `python/tests/test_hip_gpu.py` (elementwise via ParallelFor,
+hipBLAS GEMM in fp32/fp64, atomicAdd reduction, H2D/D2H) against a wheel whose
+gfx targets include the card.
 
 ### Coverage report (clang source-based, opt-in)
 
@@ -271,6 +352,15 @@ the public `zt/zt/Macros.h`.
 5. **`BUILD_CUDA_MODULE` must be consistent in three places**: `target_sources`
    (only compile `.cu` when on), `target_compile_definitions` (propagate the
    macro), and `#ifdef BUILD_CUDA_MODULE` in headers. Touch all three together.
+   **HIP wrinkle**: `BUILD_HIP_MODULE=ON` *also* defines `BUILD_CUDA_MODULE`
+   (the HIP build reuses the entire CUDA-source backend), so those three places
+   stay unchanged; the HIP-specific selectors are a **fourth axis** —
+   `set_source_files_properties(... LANGUAGE HIP)` in `src/CMakeLists.txt`, the
+   `BUILD_HIP_MODULE` macro (selects the hip branch of `Vendor.h`), and the
+   `__CUDACC__ || __HIPCC__` kernel-syntax guards (`Macros.h`, `ParallelFor.h`,
+   `Half.h`/`BFloat16.h`). When adding a GPU feature, keep the three
+   `BUILD_CUDA_MODULE` places consistent *and* decide whether the new guard
+   needs `|| __HIPCC__`.
 6. **strides are in elements, not bytes** (differs from PyTorch; matches
    Open3D).
 
@@ -358,6 +448,13 @@ the public `zt/zt/Macros.h`.
   Use an explicit reduction (e.g. a future `index_add_`) for atomic semantics.
   This applies to both the CPU and CUDA backends — the gather/scatter kernel is
   the same `AdvancedIndexer` with mode-conditional pointer arithmetic.
+- **`Tensor::item<T>()` does NOT copy device→host** (Python `.item()`): it reads
+  `data_ptr<T>()` directly with no D2H copy/sync. On a *device* 0-d tensor that
+  dereferences a device pointer on the host — **segfault on NVIDIA**, silent
+  garbage on HIP/ROCm (whose large-BAR mapping makes the device pointer
+  host-readable, so it returns 0 / a stale partial instead of crashing). The
+  C++ ctests and `test_hip_gpu.py` always go `.sum().cpu().item(...)` (move to
+  CPU first). Never call `.item()` on a tensor that may still be on the GPU.
 - **`t[i] = v` only does the right thing for basic indexing**: `operator[]`
   returns a Tensor; for int/slice keys that Tensor is a view sharing `*this`'s
   blob, so the existing rvalue `operator=` deep-copies `v` back into the right
@@ -384,6 +481,59 @@ the public `zt/zt/Macros.h`.
   `CUBLAS_COMPUTE_16F`, which requires half-precision alpha/beta). BFloat16
   and integer matmul are rejected. Eigen/CUDA-Eigen warnings are silenced with
   `target_include_directories(... SYSTEM PRIVATE ${EIGEN3_INCLUDE_DIR})`.
+- **HIP backend reuses the CUDA tree via `Vendor.h`, not hipify** (DESIGN:
+  AMD-GPU parity with ggml's `ggml-hip`). Under `BUILD_HIP_MODULE`,
+  `include/ztensor/zt/cuda/Vendor.h` `#define`s every `cuda*`/`cublas*` symbol
+  ztensor uses to its `hip*`/`hipblas*` equivalent and pulls in
+  `<hip/hip_runtime.h>` + `<hipblas/hipblas.h>`. The macro surface is
+  intentionally **minimal** — only the runtime/stream/event/device/BLAS symbols
+  ztensor actually references (no driver/VMM/graph/warp-shuffle/CUB intrinsics,
+  which ztensor never uses). When adding a new CUDA runtime/BLAS call, add the
+  mapping to `Vendor.h`'s HIP branch in the same change. MUSA will extend this
+  with a later `#elif defined(BUILD_MUSA_MODULE)` branch (not yet implemented).
+- **`__CUDACC__` vs `__HIPCC__`**: nvcc defines `__CUDACC__`, hip-clang defines
+  `__HIPCC__`. Every kernel-syntax guard (`__global__`, `__device__`, `<<<>>>`,
+  `__host__ __device__`) must read `__CUDACC__ || __HIPCC__` — see `Macros.h`
+  (`ZT_HOST_DEVICE`), `ParallelFor.h` (kernel template + launch + `ParallelFor`
+  branch), `Tensor.h` (`record_stream`/`set_stream`), and `Half.h`/`BFloat16.h`.
+  HIP supports `<<<>>>` natively, so the single launch site (`ParallelFor.h`)
+  needs no `#ifdef` body change — only the guard.
+- **device `__bf16` is hip-clang-only, not g++**: `Vendor.h`'s HIP branch
+  includes `<hip/hip_runtime.h>` but **deliberately omits** `<hip/hip_fp16.h>`
+  and `<hip/hip_bf16.h>`. Those headers use the `__bf16` builtin, which
+  clang/hip-clang provides but g++ 11.4 (the host `.cpp` compiler in the ROCm
+  image) does not — so including them breaks every host TU that pulls `Vendor.h`
+  (`CudaMemoryPool.cpp`, etc.). Device half/bf16 types are pulled in only inside
+  kernel TUs (under `__HIPCC__`) via `Half.h`/`BFloat16.h`. Do not re-add those
+  includes to `Vendor.h`.
+- **synthesize `CUDART_VERSION` under HIP**: several host sources
+  (`CudaMemoryPool.cpp`, …) guard on `CUDART_VERSION`, which nvcc defines but
+  HIP does not. `Vendor.h` defines `CUDART_VERSION 12000` in its HIP branch
+  (HIP ≥ 6.5 ≈ CUDA 12). Don't remove it.
+- **hipBLAS rejects cuBLAS fast compute types**: `CUBLAS_COMPUTE_32F_FAST_16F`
+  / `_FAST_16BF` have no hipBLAS equivalent and return
+  `HIPBLAS_STATUS_NOT_SUPPORTED` (=7) at runtime — so the Half/BFloat16 GEMM
+  tests fail with "cuBLAS error 7" under HIP. `Vendor.h` maps both `_FAST_*`
+  variants (and plain `_32F`) to `HIPBLAS_COMPUTE_32F`. (HIP ≥ 6.5 exposes real
+  `HIPBLAS_COMPUTE_*` enums; the older `R_*` fallback form is kept but
+  untested.)
+- **link-time optimization must be OFF for HIP**: hip-clang adds `-flto=auto`
+  for the device-offload link by default; LTO's internalize pass then strips
+  entry points nothing inside the link references — most importantly the
+  pybind11 module init `PyInit_ztensor` (only the Python dynamic loader calls
+  it), and `import ztensor` fails with "does not define module export
+  function". Target-level fixes (per-target IPO property, `-fno-lto`,
+  `-Wl,-u,PyInit_ztensor`) do not work — the internalize pass ignores them.
+  The clean lever is global `CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF` in the HIP
+  block of the top-level `CMakeLists.txt`. The CPU/CUDA builds add no `-flto` and
+  are unaffected.
+- **ROCm libs are not on the loader path in base containers**: `libamdhip64` /
+  `libhipblas` / `librocblas` live under `/opt/rocm/lib`, which the base ROCm
+  image does **not** add to `ld.so.conf`. The top-level `CMakeLists.txt` bakes
+  that dir into `CMAKE_BUILD_RPATH` so the `gtest_discover_tests` build-time
+  probe and `ctest` load the libs without a manual `LD_LIBRARY_PATH` (the wheel's
+  smoke test still sets `LD_LIBRARY_PATH=/opt/rocm/lib` to mimic a real install,
+  whose `ldconfig` does include it).
 - **CUDA cache allocator (`CudaMemoryPool`, DESIGN §8.5.E)**: `CUDA_Malloc`/
   `CUDA_Free` in `MemoryManagerCUDA.cpp` are thin shims over
   `CudaMemoryPool::allocate/deallocate(bytes, stream)` — the four-tier
