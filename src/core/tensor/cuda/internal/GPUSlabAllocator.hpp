@@ -25,8 +25,6 @@
 
 #ifdef BUILD_CUDA_MODULE
 
-#include <cuda_runtime.h>
-
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -35,6 +33,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ztensor/zt/cuda/Vendor.h"
 #include "ztensor/zt/utility/Log.h"
 
 #include "core/cuda/CUDAEventPool.h"  // bridgeStreams

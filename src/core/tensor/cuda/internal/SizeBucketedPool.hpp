@@ -28,8 +28,6 @@
 
 #ifdef BUILD_CUDA_MODULE
 
-#include <cuda_runtime.h>
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -38,6 +36,8 @@
 #include <limits>
 #include <mutex>
 #include <vector>
+
+#include "ztensor/zt/cuda/Vendor.h"
 
 #include "core/cuda/CUDAEventPool.h"  // bridgeStreams
 

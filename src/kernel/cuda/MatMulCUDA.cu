@@ -26,14 +26,12 @@
 //     (see the version guard below the includes).
 //   * AddMMCUDA:  2D GEMM only, with beta applied to C and alpha to A@B.
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
-
 #include <cstdint>
 #include <unordered_map>
 
 #include "ztensor/zt/cuda/Guard.h"
 #include "ztensor/zt/cuda/Stream.h"
+#include "ztensor/zt/cuda/Vendor.h"
 #include "ztensor/zt/ScalarType.h"
 #include "ztensor/zt/utility/Log.h"
 
@@ -45,7 +43,14 @@
 // size-parameter type (int64_t vs int); the int64_t args at the call sites
 // narrow to int silently under -Wall -Wextra (matmul dims stay well below
 // int32 max in practice), so the call sites need no per-version casts.
-#if CUDART_VERSION >= 12000
+//
+// hipBLAS has no _64 variant (its GEMM already takes plain int sizes), so the
+// HIP build always uses the unsuffixed hipblasGemm{,StridedBatched}Ex (the
+// cuda*/cublas* names are macro-remapped to hip*/hipblas* by Vendor.h).
+#if defined(__HIPCC__)
+#define ZT_CUBLAS_GEMM_EX hipblasGemmEx
+#define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX hipblasGemmStridedBatchedEx
+#elif CUDART_VERSION >= 12000
 #define ZT_CUBLAS_GEMM_EX cublasGemmEx_64
 #define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX cublasGemmStridedBatchedEx_64
 #else

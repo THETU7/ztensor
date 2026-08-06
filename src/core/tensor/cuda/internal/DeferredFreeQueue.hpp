@@ -19,13 +19,13 @@
 
 #ifdef BUILD_CUDA_MODULE
 
-#include <cuda_runtime.h>
-
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <vector>
+
+#include "ztensor/zt/cuda/Vendor.h"
 
 #include "core/cuda/CUDAEventPool.h"
 
