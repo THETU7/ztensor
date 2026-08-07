@@ -109,8 +109,7 @@ podman run --rm \
     --env HSA_OVERRIDE_GFX_VERSION=11.0.3 \
     -v "$PWD:/work:Z" -w /work localhost/ztensor-rocm:7.14 \
     bash -c 'cmake -B build-rocm -DBUILD_HIP_MODULE=ON \
-                  -DCMAKE_HIP_ARCHITECTURES=native -DBUILD_TESTS=ON \
-                  -DZT_WARNINGS_AS_ERRORS=OFF && \
+                  -DCMAKE_HIP_ARCHITECTURES=native -DBUILD_TESTS=ON && \
               cmake --build build-rocm -j$(nproc) && \
               ctest --test-dir build-rocm --output-on-failure'
 ```
@@ -120,11 +119,24 @@ not on ROCm's official target list; `11.0.3` is the closest gfx1100-class
 variant and the kernels are built `native` = gfx1103 anyway). Use
 `-DGPU_TARGETS=gfxNNNN;...` (or `-DAMDGPU_TARGETS=...`) instead of `native` to
 target a specific set; both forward to `CMAKE_HIP_ARCHITECTURES`. Pass
-`-DZT_WARNINGS_AS_ERRORS=OFF`: the HIP sources get no warning flags
-(`ZtWarnings.cmake`'s NVCC-only flags are gated behind `BUILD_CUDA_MODULE`,
-which is false as a *CUDA* enable here), and hip-clang emits a few benign
-notes. Verified: 666/666 ctests pass on gfx1103 (hipBLAS GEMM fp16/bf16/float/
-double, reductions, elementwise, memory pool, events, streams, H2D/D2H).
+The build keeps the project default `ZT_WARNINGS_AS_ERRORS=ON`: the HIP build
+is `-Wall -Wextra -Werror` clean under the base image's g++-11 host. The CXX
+flag set in `ZtWarnings.cmake` (`-Wall -Wextra -Werror`, applied via
+`$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>`) is **not** gated on
+`BUILD_CUDA_MODULE`, so it lands on the CPU `.cpp` sources too, and g++'s
+`-Wall` includes `-Wint-in-bool-context`, which flags the bool `acc * v`
+product path in `ScanCPU.cpp` / `ReductionCPU.cpp`. That path is diverted with
+`if constexpr (is_same_v<T,bool>) return acc && v;`, and — crucially — the
+non-bool multiply lives in the `else` branch: g++-11 otherwise still analyzes
+the discarded statement (it follows the `if`, so it is not a discarded branch)
+and emits the warning anyway, so a bare `if constexpr` + fallback does *not*
+silence it. If a future toolchain surfaces some new warning, fall back to
+`-DZT_WARNINGS_AS_ERRORS=OFF`. The HIP-language `.cu` TUs get no `ZtWarnings`
+flags (the CXX flags are language-gated to CXX and the NVCC block is
+CUDA-only), so hip-clang itself emits only benign notes. Verified with
+`ZT_WARNINGS_AS_ERRORS=ON`: the full build is warning-free and 666/666 ctests
+pass on gfx1103 (hipBLAS GEMM fp16/bf16/float/double, reductions, elementwise,
+memory pool, events, streams, H2D/D2H).
 
 ### Python wheel builds (local CI, podman)
 

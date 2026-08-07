@@ -726,6 +726,16 @@ group_order = ["feat", "fix", "perf", "refactor", "docs", "test", "chore"]
 2. `target_compile_definitions(... PUBLIC BUILD_CUDA_MODULE)` —— 传播给头文件
 3. 头文件内 `#ifdef BUILD_CUDA_MODULE` —— 控制 `IsCUDA()` 路径
 
+### 7.7 HIP/ROCm 后端（复用 CUDA 源树）
+
+除 NVIDIA CUDA（`BUILD_CUDA_MODULE`）外，ztensor 还支持 AMD HIP/ROCm（`BUILD_HIP_MODULE`）。两者在顶层 CMake 中**互斥**（同时开启直接 `FATAL_ERROR`）。HIP 后端**不新增源码**，而是整树复用 CUDA 源 + 一个 vendor shim，仿 ggml 的 ggml-hip 方案（不引入 hipify 工具）：
+
+- **Vendor shim**（`include/ztensor/zt/cuda/Vendor.h`）：所有原本 `#include <cuda_runtime.h>` / `<cublas_v2.h>` 的 TU 改 include 此头。在 `BUILD_HIP_MODULE` 分支下 include `<hip/hip_runtime.h>` + `<hipblas/hipblas.h>`，并把 `cuda*` / `cublas*` 符号宏映射到 `hip*` / `hipblas*`，使现有 CUDA 源零改动即可作 HIP 编译。
+- **源树复用**（`src/CMakeLists.txt`）：同一批 runtime `.cpp` 与 kernel `.cu` 文件在两种后端下都编译；HIP 下仅对 kernel `.cu` 集合 `set_source_files_properties(... LANGUAGE HIP)`，由 hip-clang 编为 HIP 语言（三尖括号 `<<<>>>` launch 与 `__global__` 原生支持）。
+- **架构决策——HIP 构建也定义 `BUILD_CUDA_MODULE`**：为了让既有 `#ifdef BUILD_CUDA_MODULE` 分派 shim、`MemoryManager`、公共头零改动编过，HIP 构建在 `target_compile_definitions` 里**同时**定义 `BUILD_CUDA_MODULE` 与 `BUILD_HIP_MODULE`；`Vendor.h` 内部再由 `BUILD_HIP_MODULE` 选中 HIP vendor 路径。镜像 ggml 为其 HIP 后端 re-export `GGML_USE_CUDA` 的做法。
+- **版本对齐**：HIP 无 `CUDART_VERSION` 宏，`Vendor.h` 合成一个 12000（CUDA-12 era），使 `#if CUDART_VERSION >= 11020`（async 内存池）等守卫全部点亮；matmul 走 int64 索引的 `_64` GEMM（`hipblasGemmEx_64` / `hipblasGemmStridedBatchedEx_64`），与 CUDA ≥ 12 对齐。
+- **已知限制（已解决）**：ROCm 容器的 host 编译器是 g++（非 clang），其 `-Wall` 含 `-Wint-in-bool-context`，会命中 `ScanCPU.cpp` / `ReductionCPU.cpp` 的 bool 乘积路径——已用 `if constexpr` 的**显式 `else` 分支**规避（g++-11 否则会分析丢弃语句并照样报警，裸 `if constexpr` + fallback 无效）。HIP 构建在 `ZT_WARNINGS_AS_ERRORS=ON`（默认）下零警告、666/666 ctest 通过；未来若新工具链引入新警告，可临时退回 `-DZT_WARNINGS_AS_ERRORS=OFF`（详见 `AGENTS.md`「HIP/ROCm 后端」一节，含 podman 构建/运行命令）。
+
 ---
 
 ## 8. 实施分期（从易到难，每期可独立编译验证）
