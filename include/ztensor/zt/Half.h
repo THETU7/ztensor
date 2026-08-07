@@ -30,6 +30,8 @@
 #include <cuda_fp16.h>
 #elif defined(__HIPCC__)
 #include <hip/hip_fp16.h>
+#elif defined(__MUSACC__)
+#include <musa_fp16.h>
 #endif
 
 namespace zt {
@@ -67,14 +69,14 @@ struct alignas(2) Half {
     ZT_HOST_DEVICE operator float() const;
 
     // ---- CUDA __half interop ------------------------------------------------
-    // __half is the native half type under both CUDA and HIP (same name), so
-    // the interop is identical for both device compilers.
-#if defined(__CUDACC__) || defined(__HIPCC__)
-    /// Implicit: construct from CUDA/HIP __half (binary-compatible, no conv).
+    // __half is the native half type under CUDA, HIP, and MUSA (same name in
+    // all three), so the interop is identical for every device compiler.
+#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__MUSACC__)
+    /// Implicit: construct from CUDA/HIP/MUSA __half (binary-compatible).
     ZT_HOST_DEVICE Half(__half v)
         : x_(*reinterpret_cast<const uint16_t*>(&v)) {}
 
-    /// Explicit: reinterpret as CUDA/HIP __half (binary-compatible).
+    /// Explicit: reinterpret as CUDA/HIP/MUSA __half (binary-compatible).
     explicit ZT_HOST_DEVICE operator __half() const {
         return *reinterpret_cast<const __half*>(&x_);
     }

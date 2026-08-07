@@ -210,13 +210,14 @@ template<>
 __host__ __device__ inline bool is_nan<double>(double v) {
     return isnan(v);
 }
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__MUSACC__)
 template<>
 __host__ __device__ inline bool is_nan<__half>(__half v) {
     // __hisnan is __device__-only on CUDA 11.8, so a __host__ __device__
     // caller can't use it. Widen to float and use the standard isnan (which
     // is __host__ __device__); a half is NaN iff its float widening is.
-    // Portable across CUDA 11.8 .. 13.x.
+    // Portable across CUDA 11.8 .. 13.x, and across MUSA (musa_fp16.h ships
+    // the same __half2float).
     return isnan(__half2float(v));
 }
 template<>
@@ -224,9 +225,11 @@ __host__ __device__ inline bool is_nan<__nv_bfloat16>(__nv_bfloat16 v) {
     // __hisnan is half-only, and CUDA < 12 provides no __nv_bfloat16 ->
     // __half conversion; check NaN via the float widening instead (a bf16 is
     // NaN iff its float expansion is). Portable across CUDA 11.8 .. 13.x.
+    // Under MUSA, __nv_bfloat16 is aliased to __mt_bfloat16 (BFloat16.h) and
+    // musa_bf16.h ships __bfloat162float, so the same widening works.
     return isnan(__bfloat162float(v));
 }
-#endif  // __CUDACC__
+#endif  // __CUDACC__ || __MUSACC__
 
 // Combine one source value into the accumulator at `addr` per `op`.
 template<typename T>

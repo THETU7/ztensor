@@ -62,19 +62,22 @@ target_include_directories(zt_sanity_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 zt_target_set_warnings(zt_sanity_test)
 
 # GPU-runtime-specific tests that use the runtime API (cudaStream_t /
-# cudaEvent_t, macro-remapped to hipStream_t / hipEvent_t under HIP) directly.
-# Compiled by the host compiler; they pull the GPU runtime headers in
-# transitively via ztensor's vendor header. Linked against the CUDA runtime
-# (CUDA) or the HIP host runtime (HIP) for include paths + symbols, since
-# ztensor links its GPU runtime PRIVATE.
-if(BUILD_CUDA_MODULE OR BUILD_HIP_MODULE)
+# cudaEvent_t, macro-remapped to hipStream_t / hipEvent_t under HIP and
+# musaStream_t / musaEvent_t under MUSA) directly. Compiled by the host
+# compiler; they pull the GPU runtime headers in transitively via ztensor's
+# vendor header. Linked against the CUDA runtime (CUDA), the HIP host runtime
+# (HIP), or the MUSA runtime (MUSA) for include paths + symbols, since ztensor
+# links its GPU runtime PRIVATE.
+if(BUILD_CUDA_MODULE OR BUILD_HIP_MODULE OR BUILD_MUSA_MODULE)
     target_sources(zt_sanity_test PRIVATE
         test_cuda_stream.cpp
         test_cuda_memory_pool.cpp)
     if(BUILD_CUDA_MODULE)
         target_link_libraries(zt_sanity_test PRIVATE CUDA::cudart)
-    else()
+    elseif(BUILD_HIP_MODULE)
         target_link_libraries(zt_sanity_test PRIVATE hip::host)
+    else()
+        target_link_libraries(zt_sanity_test PRIVATE MUSA::musart)
     endif()
 endif()
 

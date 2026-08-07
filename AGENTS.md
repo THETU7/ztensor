@@ -138,6 +138,87 @@ CUDA-only), so hip-clang itself emits only benign notes. Verified with
 pass on gfx1103 (hipBLAS GEMM fp16/bf16/float/double, reductions, elementwise,
 memory pool, events, streams, H2D/D2H).
 
+### Moore Threads GPU (MUSA) build
+
+The MUSA backend is **mutually exclusive with CUDA and HIP** (the three
+`BUILD_*_MODULE` flags go through a count-based mutex in the top-level
+`CMakeLists.txt`: exactly one may be ON) and reuses the CUDA source tree in the
+same way as HIP — `include/ztensor/zt/cuda/Vendor.h` is the vendor-selection
+shim that, under `BUILD_MUSA_MODULE`, `#define`s every `cuda*`/`cublas*` symbol
+to its `musa*`/`mublas*` equivalent and includes `<musa_runtime.h>` +
+`<mublas.h>`. As with HIP, the MUSA build **also defines `BUILD_CUDA_MODULE`**
+(in `src/CMakeLists.txt`) so every existing `#ifdef BUILD_CUDA_MODULE` dispatch
+shim and public header compiles unchanged; `BUILD_MUSA_MODULE` additionally
+selects the musa vendor path. Modeled on ggml's `ggml-musa` (no hipify).
+
+The toolchain difference from HIP is the language. CMake has **no native MUSA
+language**, so — unlike HIP's `set_source_files_properties(... LANGUAGE HIP)` —
+the 14 `.cu` kernels are compiled as **CXX** by Moore Threads' clang
+(`mcc`/`clang++`, which *is* `CMAKE_CXX_COMPILER`) with `-x musa` (selects the
+MUSA front end) + `-mtgpu` (enables device codegen) + one
+`--cuda-gpu-arch=mp_<N>` per `ZT_MUSA_ARCHITECTURES` entry (default `21`, MTT
+S80). The flags are **per-source** on the kernel `.cu` set only, so the runtime
+`.cpp` host files in the same target compile as plain CXX (no `-x musa`). The
+configure validates `CMAKE_CXX_COMPILER`'s realpath equals
+`${MUSA_PATH}/bin/clang++`'s realpath (`FATAL_ERROR` otherwise) — only that
+driver accepts `-x musa`. `-x musa` defines `__MUSACC__` (not `__CUDACC__`) in
+device TUs, so every kernel-syntax guard reads
+`__CUDACC__ || __HIPCC__ || __MUSACC__` (`Macros.h`'s `ZT_HOST_DEVICE`,
+`ParallelFor.h`, `ReductionCUDA.cu`'s `is_nan` specializations, the `__half`/
+`__nv_bfloat16` interop guards in `Half.h`/`BFloat16.h`). MUSA's `__half` is
+identical to CUDA's; its `__mt_bfloat16` is aliased to `__nv_bfloat16`.
+
+**MUSA 4.3's async memory-pool family is only partially implemented**
+(verified against `musa_runtime_api.h` + `nm -D libmusart.so`):
+`musaMallocFromPoolAsync` is declared *and* exported; `musaMallocAsync` /
+`musaFreeAsync` are declared but **not exported** (would link-fail); and the
+four pool-management symbols — `musaDeviceGetDefaultMemPool`,
+`musaMemPool{Get,Set}Attribute`, `musaMemPoolTrimTo` — exist only as
+commented-out `// extern` stubs with no real declaration. The pool flow is
+therefore unusable as a whole: there's no way to obtain or configure a
+`musaMemPool_t`, and even the stream-only `musaMallocAsync`/`musaFreeAsync`
+don't link. But the bucketed pool in `SizeBucketedPool.hpp` threads
+`cudaMallocAsync`/`cudaFreeAsync` through *ungated* code, so the async tiers
+can't simply be compiled out. The fix that leaves ztensor's four-tier allocator
+source untouched: `CUDART_VERSION` is synthesized to `11020` so the existing
+`#if CUDART_VERSION >= 11020` tiers compile unchanged, and `Vendor.h` backs the
+six `cuda*` async/pool symbols with `static inline` async→sync shims that route
+onto the real, exported sync `musaMalloc`/`musaFree` (dropping the stream — a
+sync free is immediately complete, so correct, just not concurrent); the pool
+query/management calls are benign no-ops (`cudaDeviceGetDefaultMemPool` hands
+back a non-null sentinel so the callers' "pool supported?" check reads yes;
+attribute getters zero their out-param). Net effect: ztensor's allocator source
+is untouched; under MUSA the "async" path simply runs synchronously.
+
+MUSA is **built inside the `localhost/ztensor-musa:rc4.3.0` podman image**
+(Ubuntu 22.04, MUSA 4.3.0 under `/usr/local/musa`) — there is no Moore Threads
+device on this host, so this is a **pure compile check** (the user's
+requirement: "只需要能编译通过即可"). `scripts/ci/build_musa.sh` is the wrapper
+(mounts the repo, forwards `ZT_MUSA_ARCHITECTURES`/`ZT_RUN_TESTS`), and
+`scripts/ci/build_inner_musa.sh` is the in-container builder:
+
+```bash
+scripts/ci/build_musa.sh
+# Override arches:      ZT_MUSA_ARCHITECTURES=21;22;31 scripts/ci/build_musa.sh
+# CPU-only ctest too:   ZT_RUN_TESTS=1 scripts/ci/build_musa.sh
+```
+
+The build keeps the project default `ZT_WARNINGS_AS_ERRORS=ON`: the MUSA build
+is `-Wall -Wextra -Werror` clean. The one MUSA-specific `-Werror` trap is
+`ParallelFor.h`'s `#pragma unroll` on the templated grid-stride inner loop:
+MUSA's clang-14 sometimes cannot transform it and emits
+`-Wpass-failed=transform-warning`, and its `-Wno-pass-failed` form is rejected
+as an unknown option, so the pragma is source-guarded with
+`#if !defined(__MUSACC__)` (a missed unroll is not a correctness issue). The
+kernel `.cu` TUs get no `ZtWarnings` flags (CXX-only), and `-ffast-math` is
+deliberately *not* added (ggml does) — it implies `-ffinite-math-only`, which
+makes `isnan()` a constant false and breaks `ReductionCUDA`'s `is_nan` checks
+(the same reason the HIP backend uses `-funsafe-math-optimizations` instead).
+Verified with `ZT_WARNINGS_AS_ERRORS=ON`: library + tests + examples build
+cleanly for `mp_21` with no warnings (muBLAS GEMM, all 14 kernels, the shimmed
+async allocator, events, streams). Running the GPU-op tests needs a real Moore
+Threads device and is out of scope here.
+
 ### Python wheel builds (local CI, podman)
 
 `scripts/ci/build_wheels.sh [cpu|cuda|both]` builds distributable manylinux

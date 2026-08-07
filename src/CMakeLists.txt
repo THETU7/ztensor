@@ -75,20 +75,21 @@ set(_zt_sources
 add_library(ztensor ${_zt_sources})
 add_library(zt::ztensor ALIAS ztensor)
 
-# GPU backend sources (compiled when either GPU backend is on).
+# GPU backend sources (compiled when any GPU backend is on).
 #
-# The HIP backend reuses the CUDA source tree verbatim (see the top-level
-# CMakeLists.txt): the same runtime .cpp and kernel .cu files are compiled
-# unchanged. Under CUDA, NVCC compiles the .cu files; under HIP, hip-clang
-# compiles them as the HIP language, and the cuda*/cublas* -> hip*/hipblas*
-# API remap lives entirely in include/ztensor/zt/cuda/Vendor.h.
+# The HIP and MUSA backends reuse the CUDA source tree verbatim (see the
+# top-level CMakeLists.txt): the same runtime .cpp and kernel .cu files are
+# compiled unchanged. Under CUDA, NVCC compiles the .cu files; under HIP,
+# hip-clang compiles them as the HIP language; under MUSA, Moore Threads'
+# clang compiles them as CXX with `-x musa`. The cuda*/cublas* ->
+# hip*/hipblas* / musa*/mublas* API remap lives entirely in
+# include/ztensor/zt/cuda/Vendor.h.
 #
 # Runtime-only .cpp files are always compiled by the host compiler (they
 # include the vendor header through BUILD_CUDA_MODULE-gated headers). The
-# kernel .cu files are tracked separately so that, under HIP, only they get
-# set_source_files_properties(... LANGUAGE HIP) — the .cpp host files must
-# stay CXX.
-if(BUILD_CUDA_MODULE OR BUILD_HIP_MODULE)
+# kernel .cu files are tracked separately so that, under HIP/MUSA, only they
+# get a non-default language treatment — the .cpp host files must stay CXX.
+if(BUILD_CUDA_MODULE OR BUILD_HIP_MODULE OR BUILD_MUSA_MODULE)
     set(_zt_cuda_sources
         core/cuda/CUDAUtils.cpp
         core/cuda/CUDAStreamContext.cpp
@@ -122,6 +123,35 @@ if(BUILD_CUDA_MODULE OR BUILD_HIP_MODULE)
         set_source_files_properties(${_zt_cuda_kernel_sources}
             PROPERTIES LANGUAGE HIP)
     endif()
+
+    # Compile the kernel .cu files as MUSA. CMake has no MUSA language, so the
+    # files are compiled as CXX by Moore Threads' clang (the project's CXX
+    # compiler — validated in the top-level CMakeLists) with `-x musa` selecting
+    # the MUSA front end and `-mtgpu` enabling device codegen. Each
+    # --cuda-gpu-arch=mp_<N> emits a device binary for one Moore Threads arch;
+    # ZT_MUSA_ARCHITECTURES (default "21") is the bare-number list. The flags
+    # are PER-SOURCE so the runtime .cpp host files in the same target compile
+    # as plain CXX (no -x musa). Triple-chevron <<<>>> and __global__ are
+    # natively supported by mcc, so no source changes are needed.
+    if(BUILD_MUSA_MODULE)
+        set_source_files_properties(${_zt_cuda_kernel_sources}
+            PROPERTIES LANGUAGE CXX)
+        set(_zt_musa_arch_flags "")
+        foreach(_zt_arch ${ZT_MUSA_ARCHITECTURES})
+            string(APPEND _zt_musa_arch_flags " --cuda-gpu-arch=mp_${_zt_arch}")
+        endforeach()
+        # -fno-strict-aliasing matches ggml's ggml-musa flag set. We do NOT add
+        # -ffast-math (ggml does): -ffast-math implies -ffinite-math-only, which
+        # makes isnan() a constant false and breaks ReductionCUDA's is_nan
+        # checks (the same reason the HIP backend uses -funsafe-math-
+        # optimizations instead of -ffast-math). MUSA is left with plain math
+        # so the is_nan semantics match the CUDA/NVCC build exactly. (The one
+        # MUSA -Wpass-failed site — ParallelFor's #pragma unroll — is skipped at
+        # the source level under __MUSACC__, since MUSA's clang-14 rejects the
+        # matching -Wno flag.)
+        set_source_files_properties(${_zt_cuda_kernel_sources} PROPERTIES
+            COMPILE_FLAGS "-x musa -mtgpu -fno-strict-aliasing${_zt_musa_arch_flags}")
+    endif()
 endif()
 
 target_include_directories(ztensor
@@ -142,16 +172,20 @@ endif()
 # spdlog: consumers of public Log.h also need it -> PUBLIC.
 target_link_libraries(ztensor PUBLIC spdlog::spdlog)
 
-# Eigen (header-only CPU matmul) and the GPU BLAS (CUDA/HIP matmul). Eigen
+# Eigen (header-only CPU matmul) and the GPU BLAS (CUDA/HIP/MUSA matmul). Eigen
 # links in every build; the BLAS only when a GPU backend is on. cuBLAS backs
 # the CUDA MatMul; hipBLAS + rocBLAS back the HIP MatMul (hipBLAS dispatches
-# to rocBLAS for the GEMM). hip::host provides the host-side HIP runtime
-# symbols (hipMalloc etc.) used by the runtime .cpp files via the vendor shim.
+# to rocBLAS for the GEMM); muBLAS backs the MUSA MatMul. hip::host provides
+# the host-side HIP runtime symbols (hipMalloc etc.) used by the runtime .cpp
+# files via the vendor shim; MUSA::musart plays the same role for MUSA (the
+# runtime .cpp host TUs call the musa* runtime API through the shim).
 target_link_libraries(ztensor PRIVATE Eigen3::Eigen)
 if(BUILD_CUDA_MODULE)
     target_link_libraries(ztensor PRIVATE CUDA::cublas)
 elseif(BUILD_HIP_MODULE)
     target_link_libraries(ztensor PRIVATE hip::host roc::rocblas roc::hipblas)
+elseif(BUILD_MUSA_MODULE)
+    target_link_libraries(ztensor PRIVATE MUSA::musart MUSA::mublas)
 endif()
 
 # OpenMP backs the CPU ParallelFor. ParallelFor degrades to serial when it is
@@ -175,15 +209,19 @@ target_compile_features(ztensor PUBLIC cxx_std_17)
 
 # Propagate the active GPU backend so headers/dispatch can #ifdef on it.
 #
-# Both backends define BUILD_CUDA_MODULE: the existing #ifdef BUILD_CUDA_MODULE
-# dispatch shims, MemoryManager, and public headers then compile unchanged for
-# HIP (the cuda*/cublas* -> hip*/hipblas* remap is selected by BUILD_HIP_MODULE
-# inside Vendor.h). BUILD_HIP_MODULE additionally selects the HIP vendor path.
-# This mirrors ggml re-exporting GGML_USE_CUDA for its HIP backend.
+# All three GPU backends define BUILD_CUDA_MODULE: the existing #ifdef
+# BUILD_CUDA_MODULE dispatch shims, MemoryManager, and public headers then
+# compile unchanged for HIP/MUSA (the cuda*/cublas* -> hip*/hipblas* or
+# musa*/mublas* remap is selected by BUILD_HIP_MODULE / BUILD_MUSA_MODULE
+# inside Vendor.h). BUILD_HIP_MODULE / BUILD_MUSA_MODULE additionally select
+# their vendor path. This mirrors ggml re-exporting GGML_USE_CUDA for its
+# HIP/MUSA backends.
 target_compile_definitions(ztensor PUBLIC
     $<$<BOOL:${BUILD_CUDA_MODULE}>:BUILD_CUDA_MODULE>
     $<$<BOOL:${BUILD_HIP_MODULE}>:BUILD_CUDA_MODULE>
-    $<$<BOOL:${BUILD_HIP_MODULE}>:BUILD_HIP_MODULE>)
+    $<$<BOOL:${BUILD_HIP_MODULE}>:BUILD_HIP_MODULE>
+    $<$<BOOL:${BUILD_MUSA_MODULE}>:BUILD_CUDA_MODULE>
+    $<$<BOOL:${BUILD_MUSA_MODULE}>:BUILD_MUSA_MODULE>)
 
 # Version info as compile definitions (usable from Log / build info).
 target_compile_definitions(ztensor PUBLIC

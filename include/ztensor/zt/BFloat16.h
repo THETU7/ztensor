@@ -30,6 +30,12 @@
 // HIP exposes bf16 as __hip_bfloat16; alias it to the CUDA typename so the
 // __nv_bfloat16 interop below compiles unchanged under HIP.
 using __nv_bfloat16 = __hip_bfloat16;
+#elif defined(__MUSACC__)
+#include <musa_bf16.h>
+// MUSA exposes bf16 as __mt_bfloat16 (musa_bf16.h); alias it to the CUDA
+// typename so the __nv_bfloat16 interop below compiles unchanged under MUSA
+// (cf. ggml vendors/musa.h: typedef __mt_bfloat16 nv_bfloat16).
+using __nv_bfloat16 = __mt_bfloat16;
 #endif
 
 namespace zt {
@@ -67,9 +73,10 @@ struct alignas(2) BFloat16 {
     ZT_HOST_DEVICE operator float() const;
 
     // ---- CUDA __nv_bfloat16 interop -----------------------------------------
-    // Under HIP __nv_bfloat16 is aliased to __hip_bfloat16 (see the include
-    // block above), so this interop is source-identical for both compilers.
-#if defined(__CUDACC__) || defined(__HIPCC__)
+    // Under HIP __nv_bfloat16 is aliased to __hip_bfloat16, and under MUSA to
+    // __mt_bfloat16 (see the include block above), so this interop is
+    // source-identical for all three device compilers.
+#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__MUSACC__)
     /// Implicit: construct from CUDA __nv_bfloat16 (binary-compatible).
     ZT_HOST_DEVICE BFloat16(__nv_bfloat16 v)
         : x_(*reinterpret_cast<const uint16_t*>(&v)) {}

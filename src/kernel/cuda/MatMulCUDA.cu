@@ -49,9 +49,19 @@
 // the HIP build uses the _64 symbols too, keeping matmul dims int64-indexed
 // and overflow-safe past 2^31 elements, matching CUDA >= 12. (The
 // cuda*/cublas* names are macro-remapped to hip*/hipblas* by Vendor.h.)
+//
+// muBLAS (Moore Threads) ships NO _64 variant — only the classic int-indexed
+// mublasGemmEx / mublasGemmStridedBatchedEx. The MUSA build uses those
+// directly (named explicitly; Vendor.h remaps the cublas* spelling elsewhere,
+// but the symbol is spelled mublas* here to match the HIP branch's convention
+// of naming the real vendor symbol). Stride params are long long in mublas,
+// matching the call sites; batch_count narrows from int64_t to int.
 #if defined(__HIPCC__)
 #define ZT_CUBLAS_GEMM_EX hipblasGemmEx_64
 #define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX hipblasGemmStridedBatchedEx_64
+#elif defined(__MUSACC__)
+#define ZT_CUBLAS_GEMM_EX mublasGemmEx
+#define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX mublasGemmStridedBatchedEx
 #elif CUDART_VERSION >= 12000
 #define ZT_CUBLAS_GEMM_EX cublasGemmEx_64
 #define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX cublasGemmStridedBatchedEx_64

@@ -8,8 +8,9 @@
 //
 // CPU path: an OpenMP `parallel for` over [0, n). The CUDA grid-stride kernel
 // (ElementWiseKernel_ / ParallelForCUDA_) is added in phase 4 behind
-// #if defined(__CUDACC__) || defined(__HIPCC__); the same template API is used
-// by both backends, so kernels are written once.
+// #if defined(__CUDACC__) || defined(__HIPCC__) || defined(__MUSACC__); the
+// same template API is used by all three GPU backends, so kernels are written
+// once.
 //
 // `func` takes an int64_t workload index and returns void. Capture only what
 // each workload needs (by value where a kernel may run on both host and
@@ -22,7 +23,7 @@
 #include "ztensor/zt/Device.h"
 #include "ztensor/zt/utility/Log.h"
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__MUSACC__)
 #include "ztensor/zt/cuda/Exception.h"
 #include "ztensor/zt/cuda/Guard.h"
 #include "ztensor/zt/cuda/Stream.h"
@@ -39,7 +40,7 @@ int EstimateMaxThreads();
 // reduction engine uses this to avoid nested parallelism.
 bool InParallel();
 
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__MUSACC__)
 // ── CUDA path (visible only to .cu TUs) ─────────────────────────────────────
 // Grid-stride kernel: each thread handles `THREAD` work items strided by the
 // block size. `block * thread` items per CTA. Mirrors Open3D's
@@ -52,7 +53,14 @@ template<int64_t BLOCK_SIZE, int64_t THREAD_SIZE, typename func_t>
 __global__ void ElementWiseKernel_(int64_t n, func_t f) {
     const int64_t items_per_block = BLOCK_SIZE * THREAD_SIZE;
     int64_t idx = blockIdx.x * items_per_block + threadIdx.x;
+// The unroll hint is advisory and honored by NVCC / hip-clang. MUSA's clang
+// sometimes cannot transform this templated loop and emits
+// -Wpass-failed=transform-warning (fatal under -Werror), and its -Wno form is
+// not accepted; just skip the pragma there — a missed unroll is not a
+// correctness issue.
+#if !defined(__MUSACC__)
 #pragma unroll
+#endif
     for (int64_t i = 0; i < THREAD_SIZE; ++i) {
         if (idx < n) {
             f(idx);
@@ -84,7 +92,7 @@ void ParallelForCUDA_(const Device& device, int64_t n, const func_t& func) {
 // Run func(i) for i in [0, n) on `device`. No-op for n <= 0.
 template<typename func_t>
 void ParallelFor(const Device& device, int64_t n, const func_t& func) {
-#if defined(__CUDACC__) || defined(__HIPCC__)
+#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__MUSACC__)
     ParallelForCUDA_(device, n, func);
 #else
     if (!device.is_cpu()) {

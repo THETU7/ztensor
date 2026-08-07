@@ -19,6 +19,7 @@ logging. The `Tensor` class and operators land in later phases.
 - **spdlog** (system-installed, e.g. `dnf install spdlog-devel`)
 - Optional: CUDA toolkit (only when `BUILD_CUDA_MODULE=ON`)
 - Optional: AMD ROCm/HIP toolkit (only when `BUILD_HIP_MODULE=ON`)
+- Optional: Moore Threads MUSA SDK (only when `BUILD_MUSA_MODULE=ON`)
 - Optional: `clang-format`, `clang-tidy`, `git-cliff` (for development)
 
 ## Build
@@ -54,6 +55,43 @@ cmake --build build-rocm
 
 Target specific gfx cards with `-DGPU_TARGETS=gfx90a;gfx942;gfx1030;gfx1100`
 (or `-DAMDGPU_TARGETS=...`; both forward to `CMAKE_HIP_ARCHITECTURES`).
+
+With Moore Threads GPU (MUSA) — mutually exclusive with CUDA and HIP. As with
+HIP, the MUSA backend reuses the CUDA source tree verbatim: the vendor header
+remaps `cuda*`/`cublas*` → `musa*`/`mublas*` at compile time, so
+`BUILD_MUSA_MODULE=ON` *also* defines `BUILD_CUDA_MODULE`, and no per-op source
+changes are needed. The difference is the toolchain: CMake has no native MUSA
+language, so the `.cu` files are compiled as **CXX** by Moore Threads' clang
+(`mcc`/`clang++`, passed as `CMAKE_CXX_COMPILER`) with `-x musa -mtgpu`, and
+`-DZT_MUSA_ARCHITECTURES=21` selects the Moore Threads arch (`mp_21`, MTT S80).
+
+```bash
+cmake -B build-musa \
+    -DCMAKE_CXX_COMPILER=/usr/local/musa/bin/clang++ \
+    -DBUILD_MUSA_MODULE=ON \
+    -DZT_MUSA_ARCHITECTURES=21
+cmake --build build-musa
+```
+
+The CMake configure validates that `CMAKE_CXX_COMPILER` resolves to
+`${MUSA_PATH}/bin/clang++` (default `MUSA_PATH=/usr/local/musa`) — only that
+driver accepts `-x musa`. MUSA 4.3 only partially implements the async
+memory-pool API (the pool-management symbols are absent, and
+`musaMallocAsync`/`musaFreeAsync` are declared but not exported), so the vendor
+header backs those six `cuda*` symbols with inline async→sync shims onto the
+real sync `musaMalloc`/`musaFree`; ztensor's allocator source is untouched, and
+the "async" path simply runs synchronously under MUSA. This backend is a
+**compile check** — MUSA kernels compile to device code for the listed `mp_<N>`
+targets
+without a GPU present, but running the GPU-op tests needs a real Moore Threads
+device. The `scripts/ci/build_musa.sh` helper builds it inside the local
+`localhost/ztensor-musa:rc4.3.0` podman image:
+
+```bash
+scripts/ci/build_musa.sh
+# Override arches: ZT_MUSA_ARCHITECTURES=21;22;31 scripts/ci/build_musa.sh
+# Also run the CPU-only ctest subset: ZT_RUN_TESTS=1 scripts/ci/build_musa.sh
+```
 
 ## Python wheels
 

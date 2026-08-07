@@ -48,6 +48,9 @@ endif()
 if(NOT DEFINED BUILD_HIP_MODULE_DEFAULT)
     set(BUILD_HIP_MODULE_DEFAULT OFF)
 endif()
+if(NOT DEFINED BUILD_MUSA_MODULE_DEFAULT)
+    set(BUILD_MUSA_MODULE_DEFAULT OFF)
+endif()
 if(NOT DEFINED BUILD_TESTS_DEFAULT)
     set(BUILD_TESTS_DEFAULT ON)
 endif()
@@ -63,6 +66,7 @@ endif()
 
 option(BUILD_CUDA_MODULE    "Build the CUDA backend (requires NVIDIA toolkit)"     ${BUILD_CUDA_MODULE_DEFAULT})
 option(BUILD_HIP_MODULE     "Build the AMD HIP/ROCm backend (mutually exclusive with CUDA)" ${BUILD_HIP_MODULE_DEFAULT})
+option(BUILD_MUSA_MODULE    "Build the Moore Threads MUSA backend (mutually exclusive with CUDA/HIP)" ${BUILD_MUSA_MODULE_DEFAULT})
 option(BUILD_TESTS          "Build unit tests"                                     ${BUILD_TESTS_DEFAULT})
 option(BUILD_EXAMPLES       "Build examples"                                        ${BUILD_EXAMPLES_DEFAULT})
 option(BUILD_PYTHON_MODULE  "Build pybind11 Python module (requires pybind11)"     ${BUILD_PYTHON_MODULE_DEFAULT})
@@ -72,18 +76,28 @@ option(ZT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors"                
 option(ZT_INSTALL_CXX       "Install libztensor + headers + CMake config (CPack/release path)" OFF)
 
 # ----------------------------------------------------------------------------
-# GPU backend (opt-in, mutually exclusive): CUDA (NVIDIA) or HIP (AMD ROCm)
+# GPU backend (opt-in, mutually exclusive): CUDA (NVIDIA), HIP (AMD ROCm),
+# or MUSA (Moore Threads). At most one may be enabled.
 # ----------------------------------------------------------------------------
-# The HIP backend reuses the CUDA source tree: the same .cu files are compiled
-# as HIP (set_source_files_properties(... LANGUAGE HIP)) and a vendor shim
-# (include/ztensor/zt/cuda/Vendor.h) remaps cuda*/cublas* -> hip*/hipblas* at
-# compile time. To keep every existing #ifdef BUILD_CUDA_MODULE dispatch shim
-# and header compiling unchanged, the HIP build ALSO defines BUILD_CUDA_MODULE
-# (set in src/CMakeLists.txt). Modeled on ggml's ggml-hip backend.
-if(BUILD_CUDA_MODULE AND BUILD_HIP_MODULE)
+# The HIP and MUSA backends both reuse the CUDA source tree. HIP compiles the
+# .cu files as HIP (set_source_files_properties(... LANGUAGE HIP)); MUSA
+# compiles them as CXX with Moore Threads' clang plus `-x musa` (CMake has no
+# native MUSA language — see the BUILD_MUSA_MODULE block). In both cases a
+# vendor shim (include/ztensor/zt/cuda/Vendor.h) remaps cuda*/cublas* to the
+# target vendor's runtime/BLAS symbols at compile time. To keep every existing
+# #ifdef BUILD_CUDA_MODULE dispatch shim and header compiling unchanged, the
+# HIP and MUSA builds ALSO define BUILD_CUDA_MODULE (set in src/CMakeLists.txt).
+# Modeled on ggml's ggml-hip / ggml-musa backends.
+set(_zt_gpu_backends_enabled 0)
+foreach(_zt_backend BUILD_CUDA_MODULE BUILD_HIP_MODULE BUILD_MUSA_MODULE)
+    if(${_zt_backend})
+        math(EXPR _zt_gpu_backends_enabled "${_zt_gpu_backends_enabled} + 1")
+    endif()
+endforeach()
+if(_zt_gpu_backends_enabled GREATER 1)
     message(FATAL_ERROR
-        "BUILD_CUDA_MODULE and BUILD_HIP_MODULE are mutually exclusive "
-        "(NVIDIA vs AMD GPU backend). Enable at most one.")
+        "BUILD_CUDA_MODULE, BUILD_HIP_MODULE, and BUILD_MUSA_MODULE are mutually "
+        "exclusive (NVIDIA vs AMD vs Moore Threads GPU backend). Enable at most one.")
 endif()
 
 if(BUILD_CUDA_MODULE)
@@ -150,6 +164,75 @@ if(BUILD_HIP_MODULE)
     endif()
 endif()
 
+if(BUILD_MUSA_MODULE)
+    # Moore Threads MUSA. CMake has no built-in MUSA language (unlike CUDA/HIP),
+    # so the .cu files are compiled as CXX by Moore Threads' clang driver (mcc)
+    # with `-x musa -mtgpu --cuda-gpu-arch=mp_<N>`. That requires the project's
+    # CXX compiler to BE that driver: ${MUSA_PATH}/bin/clang++. The src/
+    # CMakeLists adds the -x musa flags per-source; this block resolves the
+    # toolkit, the imported BLAS/runtime targets, and the RPATH. Modeled on
+    # ggml's ggml-musa backend (find_package(MUSAToolkit), -x musa -mtgpu).
+
+    # MUSA path discovery: honor MUSA_PATH env, else /usr/local/musa, /opt/musa.
+    if(NOT DEFINED MUSA_PATH)
+        if(DEFINED ENV{MUSA_PATH})
+            set(MUSA_PATH $ENV{MUSA_PATH})
+        elseif(EXISTS "/usr/local/musa")
+            set(MUSA_PATH "/usr/local/musa")
+        elseif(EXISTS "/opt/musa")
+            set(MUSA_PATH "/opt/musa")
+        endif()
+    endif()
+    if(NOT MUSA_PATH)
+        message(FATAL_ERROR
+            "BUILD_MUSA_MODULE is ON but no MUSA toolkit was found. Set "
+            "-DMUSA_PATH=/path/to/musa (the SDK ships FindMUSAToolkit.cmake "
+            "under <MUSA_PATH>/cmake).")
+    endif()
+
+    # The MUSA SDK ships its find-module under <MUSA_PATH>/cmake
+    # (FindMUSAToolkit.cmake), which provides the MUSA::musart and MUSA::mublas
+    # imported targets (interface include dirs + the shared libs).
+    list(APPEND CMAKE_MODULE_PATH "${MUSA_PATH}/cmake")
+    find_package(MUSAToolkit REQUIRED)
+
+    # The .cu files MUST be compiled by ${MUSA_PATH}/bin/clang++ with -x musa,
+    # and CMake uses a single CXX compiler, so the whole project's CXX compiler
+    # has to be the MUSA driver. Validate that here with a clear error instead
+    # of letting -x musa fail inside the .cu compiles. Resolve symlinks so a
+    # /usr/local/bin/clang++ -> .../musa/bin/clang++ cc link still matches.
+    get_filename_component(_zt_cxx_real "${CMAKE_CXX_COMPILER}" REALPATH)
+    get_filename_component(_zt_musa_clang_real "${MUSA_PATH}/bin/clang++" REALPATH)
+    if(NOT _zt_cxx_real STREQUAL _zt_musa_clang_real)
+        message(FATAL_ERROR
+            "BUILD_MUSA_MODULE requires Moore Threads' clang as the CXX "
+            "compiler (it drives the -x musa device compilation). Re-configure "
+            "with:\n"
+            "  cmake -DBUILD_MUSA_MODULE=ON "
+            "-DCMAKE_CXX_COMPILER=${MUSA_PATH}/bin/clang++")
+    endif()
+
+    # Default Moore Threads architecture: mp_21 (MTT S80 / S80 / S4000 consumer
+    # cards). Override with a semicolon-separated list of bare numbers, e.g.
+    # -DZT_MUSA_ARCHITECTURES="21;22;31". The src/ CMakeLists prefixes each
+    # with "mp_" to form the --cuda-gpu-arch token. Compiling for a target does
+    # not need that device present, so the default single-arch keeps the build
+    # fast; pass more arches to widen the SASS coverage.
+    if(NOT DEFINED ZT_MUSA_ARCHITECTURES)
+        set(ZT_MUSA_ARCHITECTURES "21")
+    endif()
+
+    # MUSA's shared libs (libmusart / libmublas) live under ${MUSA_PATH}/lib,
+    # which base MUSA containers do NOT add to the default loader path (no
+    # ldconfig entry). Bake the dir into the build-tree RPATH so freshly-built
+    # executables — including the gtest_discover_tests probe that runs the test
+    # binary at build time, and ctest — load the libs without a manual
+    # LD_LIBRARY_PATH (same rationale as the HIP backend's ROCm RPATH).
+    file(TO_CMAKE_PATH "${MUSA_PATH}/lib" _zt_musa_libdir)
+    set(CMAKE_BUILD_RPATH "${_zt_musa_libdir}")
+    list(APPEND CMAKE_INSTALL_RPATH "${_zt_musa_libdir}")
+endif()
+
 # ----------------------------------------------------------------------------
 # Module path & helper modules
 # ----------------------------------------------------------------------------
@@ -200,6 +283,9 @@ endif()
 # GPU backend libraries.
 #   * CUDA: CUDAToolkit ships CUDA::cublas (cuBLAS link for the CUDA MatMul).
 #   * HIP : roc::hipblas / roc::rocblas back the HIP MatMul (hipBLAS GEMM).
+#   * MUSA: MUSA::musart / MUSA::mublas back the MUSA MatMul (muBLAS GEMM);
+#           already resolved by find_package(MUSAToolkit) in the
+#           BUILD_MUSA_MODULE block above.
 # Pulled in here so both src/ and tests/ see the imported targets.
 # ----------------------------------------------------------------------------
 if(BUILD_CUDA_MODULE)
@@ -254,6 +340,10 @@ endif()
 message(STATUS "  HIP backend           : ${BUILD_HIP_MODULE}")
 if(BUILD_HIP_MODULE)
     message(STATUS "  HIP architectures     : ${CMAKE_HIP_ARCHITECTURES}")
+endif()
+message(STATUS "  MUSA backend          : ${BUILD_MUSA_MODULE}")
+if(BUILD_MUSA_MODULE)
+    message(STATUS "  MUSA architectures    : mp_${ZT_MUSA_ARCHITECTURES}")
 endif()
 message(STATUS "  Warnings as errors    : ${ZT_WARNINGS_AS_ERRORS}")
 message(STATUS "  Sanitizers            : ${ZT_ENABLE_SANITIZER}")
