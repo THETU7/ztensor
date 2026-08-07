@@ -44,12 +44,14 @@
 // narrow to int silently under -Wall -Wextra (matmul dims stay well below
 // int32 max in practice), so the call sites need no per-version casts.
 //
-// hipBLAS has no _64 variant (its GEMM already takes plain int sizes), so the
-// HIP build always uses the unsuffixed hipblasGemm{,StridedBatched}Ex (the
-// cuda*/cublas* names are macro-remapped to hip*/hipblas* by Vendor.h).
+// hipBLAS ships the same 64-bit-index (_64) GEMM API (hipblasGemmEx_64 /
+// hipblasGemmStridedBatchedEx_64 — the "64-bit interface" in hipblas.h), so
+// the HIP build uses the _64 symbols too, keeping matmul dims int64-indexed
+// and overflow-safe past 2^31 elements, matching CUDA >= 12. (The
+// cuda*/cublas* names are macro-remapped to hip*/hipblas* by Vendor.h.)
 #if defined(__HIPCC__)
-#define ZT_CUBLAS_GEMM_EX hipblasGemmEx
-#define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX hipblasGemmStridedBatchedEx
+#define ZT_CUBLAS_GEMM_EX hipblasGemmEx_64
+#define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX hipblasGemmStridedBatchedEx_64
 #elif CUDART_VERSION >= 12000
 #define ZT_CUBLAS_GEMM_EX cublasGemmEx_64
 #define ZT_CUBLAS_GEMM_STRIDED_BATCHED_EX cublasGemmStridedBatchedEx_64

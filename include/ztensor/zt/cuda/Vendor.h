@@ -130,12 +130,14 @@
 #if defined(HIP_VERSION) && (HIP_VERSION >= 60500000)
 #define CUBLAS_COMPUTE_32F HIPBLAS_COMPUTE_32F
 // cuBLAS's _FAST_16F / _FAST_16BF compute types request the fast (tensor-core)
-// float-accumulate path for fp16/bf16 inputs. hipBLAS rejects these "fast"
-// variants with HIPBLAS_STATUS_NOT_SUPPORTED on most targets (a cuBLAS-specific
-// optimization hint, not a real hipBLAS mode), so map both to plain
-// HIPBLAS_COMPUTE_32F — fp16/bf16 inputs with float32 accumulate, numerically
-// identical to the intent. HIPBLAS_GEMM_DEFAULT still selects the fastest
-// kernel the hardware offers.
+// float-accumulate path for fp16/bf16 inputs. hipBLAS *defines* the matching
+// HIPBLAS_COMPUTE_32F_FAST_16F (=4) / _FAST_16BF (=5) enums (in
+// hipblas-common.h), but they are absent from hipBLAS Gemm's supported
+// compute-type table (hipblas.h lists only COMPUTE_16F/32F/64F/32I), so the
+// call returns HIPBLAS_STATUS_NOT_SUPPORTED for fp16/bf16 inputs (verified:
+// MMHalf / MMBFloat16 fail on gfx1103). Map both to plain HIPBLAS_COMPUTE_32F
+// — fp16/bf16 inputs with float32 accumulate, numerically identical to the
+// intent; HIPBLAS_GEMM_DEFAULT still selects the fastest kernel on the device.
 #define CUBLAS_COMPUTE_32F_FAST_16F HIPBLAS_COMPUTE_32F
 #define CUBLAS_COMPUTE_32F_FAST_16BF HIPBLAS_COMPUTE_32F
 #define CUBLAS_COMPUTE_64F HIPBLAS_COMPUTE_64F
