@@ -61,13 +61,21 @@ target_link_libraries(zt_sanity_test PRIVATE zt::ztensor zt::ztensor_eigen GTest
 target_include_directories(zt_sanity_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 zt_target_set_warnings(zt_sanity_test)
 
-# CUDA-specific tests that use the runtime API (cudaStream_t / cudaEvent_t)
-# directly.  Compiled by the host compiler with CUDA runtime includes.
-if(BUILD_CUDA_MODULE)
+# GPU-runtime-specific tests that use the runtime API (cudaStream_t /
+# cudaEvent_t, macro-remapped to hipStream_t / hipEvent_t under HIP) directly.
+# Compiled by the host compiler; they pull the GPU runtime headers in
+# transitively via ztensor's vendor header. Linked against the CUDA runtime
+# (CUDA) or the HIP host runtime (HIP) for include paths + symbols, since
+# ztensor links its GPU runtime PRIVATE.
+if(BUILD_CUDA_MODULE OR BUILD_HIP_MODULE)
     target_sources(zt_sanity_test PRIVATE
         test_cuda_stream.cpp
         test_cuda_memory_pool.cpp)
-    target_link_libraries(zt_sanity_test PRIVATE CUDA::cudart)
+    if(BUILD_CUDA_MODULE)
+        target_link_libraries(zt_sanity_test PRIVATE CUDA::cudart)
+    else()
+        target_link_libraries(zt_sanity_test PRIVATE hip::host)
+    endif()
 endif()
 
 include(GoogleTest)

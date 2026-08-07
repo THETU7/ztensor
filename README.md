@@ -15,9 +15,10 @@ logging. The `Tensor` class and operators land in later phases.
 ## Requirements
 
 - C++17 compiler (GCC / Clang)
-- CMake >= 3.18
+- CMake >= 3.21
 - **spdlog** (system-installed, e.g. `dnf install spdlog-devel`)
 - Optional: CUDA toolkit (only when `BUILD_CUDA_MODULE=ON`)
+- Optional: AMD ROCm/HIP toolkit (only when `BUILD_HIP_MODULE=ON`)
 - Optional: `clang-format`, `clang-tidy`, `git-cliff` (for development)
 
 ## Build
@@ -40,6 +41,20 @@ cmake -B build -DBUILD_CUDA_MODULE=ON -DCMAKE_CUDA_ARCHITECTURES=native
 cmake --build build
 ```
 
+With AMD GPU (HIP/ROCm) — mutually exclusive with CUDA. The HIP backend reuses
+the CUDA source tree: the same `.cu` files are compiled as HIP and a vendor
+header (`include/ztensor/zt/cuda/Vendor.h`) remaps `cuda*`/`cublas*` →
+`hip*`/`hipblas*` at compile time, so `BUILD_HIP_MODULE=ON` *also* defines
+`BUILD_CUDA_MODULE`. No source changes are needed per op.
+
+```bash
+cmake -B build-rocm -DBUILD_HIP_MODULE=ON -DCMAKE_HIP_ARCHITECTURES=native
+cmake --build build-rocm
+```
+
+Target specific gfx cards with `-DGPU_TARGETS=gfx90a;gfx942;gfx1030;gfx1100`
+(or `-DAMDGPU_TARGETS=...`; both forward to `CMAKE_HIP_ARCHITECTURES`).
+
 ## Python wheels
 
 Distributable manylinux wheels (CPU + CUDA 11.8) are built inside a local
@@ -56,6 +71,24 @@ Both expose a flat top-level module — `import ztensor` is unchanged. auditwhee
 tags each with its full glibc range (`manylinux_2_27…2_28`); the CUDA wheel
 bundles the CUDA runtime libs (~430 MB) for a self-contained install — shrinking
 it via `--exclude` + `nvidia-*-cu11` runtime deps is the documented follow-up.
+
+An AMD ROCm (HIP) wheel is built in a separate `localhost/ztensor-rocm:7.14`
+podman image (Ubuntu 22.04 / glibc 2.35, ROCm 7.14):
+
+```bash
+scripts/ci/build_wheels_rocm.sh
+# ROCm: wheelhouse/ztensor-0.1.0+rocm714-cp312-cp312-manylinux_2_35_x86_64.whl
+# Override targets: GPU_TARGETS=gfx90a;gfx942;gfx1030;gfx1100
+```
+
+Unlike the CUDA wheel, the ROCm wheel **bundles no ROCm libraries** — it ships
+only `ztensor.<so>` (plus `libgomp`). A matching **system ROCm 7.x install is
+required at runtime** (the convention PyTorch/JAX ROCm wheels follow): bundling
+the ROCm libs would pull in the ~250 MB JIT chain ztensor never uses, and
+patchelf ≤ 0.18 (every pip-installable version) corrupts the large ROCm ELFs
+during auditwheel's soname-rewrite step. The default targets are
+`gfx90a;gfx942;gfx1030;gfx1100` (MI200/MI300 + RDNA2/3 dGPUs); override
+`GPU_TARGETS` for other cards.
 
 ## Development
 

@@ -10,9 +10,8 @@
 
 #ifdef BUILD_CUDA_MODULE
 
-#include <cuda_runtime.h>
-
 #include "ztensor/zt/cuda/Stream.h"
+#include "ztensor/zt/cuda/Vendor.h"
 
 #include "core/cuda/CUDAEventPool.h"
 

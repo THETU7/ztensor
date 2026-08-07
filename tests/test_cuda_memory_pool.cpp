@@ -27,13 +27,12 @@
 
 #ifdef BUILD_CUDA_MODULE
 
-#include <cuda_runtime.h>
-
 #include <cstdlib>
 #include <string>
 #include <vector>
 
 #include "ztensor/zt/cuda/Guard.h"  // cuda::Synchronize
+#include "ztensor/zt/cuda/Vendor.h"
 #include "ztensor/zt/Device.h"
 #include "ztensor/zt/Tensor.h"
 #include "ztensor/zt/TensorFactories.h"
