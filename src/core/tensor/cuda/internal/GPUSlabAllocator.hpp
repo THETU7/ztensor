@@ -300,7 +300,7 @@ private:
     void cleanup() {
         std::lock_guard<std::mutex> lock(slabs_mutex_);
         for (const auto& slab : slabs_) {
-            cudaFree(slab.base);
+            (void)cudaFree(slab.base);
         }
         slabs_.clear();
         stats_.total_slab_memory = 0;
