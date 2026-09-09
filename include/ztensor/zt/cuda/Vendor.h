@@ -12,7 +12,8 @@
 // and a macro shim translates the NVIDIA-spelled symbols). ztensor's GPU
 // surface is far smaller than ggml's (one <<<>>> launch site, no warp
 // intrinsics, no shared memory, no driver/VMM/graph API, no PTX), so the shim
-// below only remaps the symbols ztensor actually uses.
+// below only remaps the symbols ztensor and its consumers (zimage) actually
+// use.
 //
 // Build modes (mutually exclusive, set by CMake):
 //   * BUILD_CUDA_MODULE — NVIDIA CUDA. Includes the CUDA headers verbatim;
@@ -97,6 +98,7 @@
 #define cudaMemPoolSetAttribute hipMemPoolSetAttribute
 #define cudaMemPoolTrimTo hipMemPoolTrimTo
 #define cudaMemset hipMemset
+#define cudaMemsetAsync hipMemsetAsync
 #define cudaSetDevice hipSetDevice
 #define cudaStreamCreate hipStreamCreate
 #define cudaStreamCreateWithFlags hipStreamCreateWithFlags
