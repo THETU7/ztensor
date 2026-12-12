@@ -57,6 +57,14 @@ TEST(CudaBackend, DeviceAndTransfer) {
     }
 }
 
+TEST(CudaBackend, ItemFromScalarAndView) {
+    const auto input = zt::arange(0, 8, 1, zt::dtype(zt::kInt)).cuda();
+    EXPECT_EQ(input.narrow(0, 5, 1).item<int32_t>(), 5);
+    EXPECT_EQ(input.narrow(0, 6, 1).squeeze(0).item<int32_t>(), 6);
+    EXPECT_THROW(input.item<int32_t>(), std::runtime_error);
+    EXPECT_THROW(input.narrow(0, 0, 1).item<float>(), std::runtime_error);
+}
+
 // ===========================================================================
 // Factories on CUDA
 // ===========================================================================
@@ -1095,6 +1103,17 @@ TEST(CudaScan, CumSum) {
     EXPECT_FLOAT_EQ(p[2], 3.0f);
     EXPECT_FLOAT_EQ(p[3], 6.0f);
     EXPECT_FLOAT_EQ(p[4], 10.0f);
+}
+
+TEST(CudaScan, LongCumSumEmptyAndStrided) {
+    const auto input = zt::arange(0, 8, 1, zt::dtype(zt::kLong)).cuda();
+    EXPECT_EQ(input.narrow(0, 0, 0).cumsum(0).numel(), 0);
+    const auto prefix = input.slice(0, 1, 8, 2).cumsum(0).cpu();
+    const int64_t expected[] = {1, 4, 9, 16};
+    ASSERT_EQ(prefix.numel(), 4);
+    for (int64_t i = 0; i < prefix.numel(); ++i) {
+        EXPECT_EQ(prefix.data_ptr<int64_t>()[i], expected[i]);
+    }
 }
 
 TEST(CudaScan, CumSum2D) {

@@ -12,8 +12,10 @@
 
 #include "ztensor/zt/cuda/Stream.h"
 #include "ztensor/zt/cuda/Vendor.h"
+#include "ztensor/zt/TensorFactories.h"
 
 #include "core/cuda/CUDAEventPool.h"
+#include "core/cuda/CudaMemoryPool.h"
 
 #include <gtest/gtest.h>
 
@@ -75,6 +77,28 @@ TEST(CudaStream, NestedGuard) {
 
     ASSERT_EQ(cudaStreamDestroy(s1), cudaSuccess);
     ASSERT_EQ(cudaStreamDestroy(s2), cudaSuccess);
+}
+
+TEST(CudaStream, ScanAndReadScalarOnNonDefaultStream) {
+    cudaStream_t stream = nullptr;
+    ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+              cudaSuccess);
+
+    {
+        zt::cuda::CUDAStreamGuard guard(stream);
+        constexpr int64_t count = 8193;
+        constexpr int64_t value = int64_t{1} << 33;
+        const auto options = zt::dtype(zt::kLong).device(zt::Device(zt::kCUDA));
+        auto input = zt::full({count}, zt::Scalar(value), options);
+        auto offsets = input.cumsum(0);
+        EXPECT_EQ(offsets.narrow(0, 0, 1).item<int64_t>(), value);
+        EXPECT_EQ(offsets.narrow(0, count - 2, 1).item<int64_t>(),
+                  (count - 1) * value);
+        EXPECT_EQ(offsets.narrow(0, count - 1, 1).item<int64_t>(),
+                  count * value);
+    }
+    zt::CudaMemoryPool::instance().release_stream(stream);
+    EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
 }
 
 // ===========================================================================
