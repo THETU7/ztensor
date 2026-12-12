@@ -121,7 +121,8 @@ public:
         return static_cast<const T*>(data_ptr_);
     }
 
-    // Read a 0-d (or size-1) tensor as a scalar.
+    // Read a single-element tensor as a scalar. CUDA synchronizes the
+    // current stream to make the copied scalar available to the host.
     template<typename T>
     T item() const;
 
@@ -572,6 +573,8 @@ public:
     std::string string() const;
 
 private:
+    void copy_scalar_to_host(void* dst) const;
+
     ShapeVector shape_ = {0};
     ShapeVector strides_ = {1};
     void* data_ptr_ = nullptr;
@@ -601,6 +604,11 @@ T Tensor::item() const {
     ZT_CHECK(CppTypeToScalarType<T>::value == dtype_,
              "item(): dtype mismatch (requested {})",
              toString(CppTypeToScalarType<T>::value));
+    if (is_cuda()) {
+        T value{};
+        copy_scalar_to_host(&value);
+        return value;
+    }
     return *data_ptr<T>();
 }
 

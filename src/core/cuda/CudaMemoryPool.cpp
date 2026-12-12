@@ -47,9 +47,14 @@ CudaMemoryPool& CudaMemoryPool::instance() {
 // ─────────────────────────────────────────────────
 
 CudaMemoryPool::CudaMemoryPool() {
-    // Call configure() lazily on first allocate() to avoid touching the CUDA
-    // driver during static-init.  We still initialise here in case configure()
-    // is called early.
+    // Instantiate the dependencies before this singleton registers its
+    // destructor. shutdown() can then drain the queue and pools and log
+    // during process exit while all of them are still alive.
+    Logger::Init();
+    (void)::zt::cuda::CudaEventPool::instance();
+    (void)GPUSlabAllocator::instance();
+    (void)SizeBucketedPool::instance();
+    (void)DeferredFreeQueue::instance();
 }
 
 CudaMemoryPool::~CudaMemoryPool() { shutdown(); }

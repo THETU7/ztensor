@@ -805,6 +805,11 @@ Tensor Tensor::narrow(int64_t dim, int64_t start, int64_t length) const {
 // to()
 // ---------------------------------------------------------------------------
 
+void Tensor::copy_scalar_to_host(void* dst) const {
+    MemoryManager::Memcpy(
+        Device(kCPU), dst, device(), data_ptr(), element_size());
+}
+
 Tensor Tensor::to(ScalarType dtype, bool copy) const {
     return to(device(), dtype, copy);
 }
