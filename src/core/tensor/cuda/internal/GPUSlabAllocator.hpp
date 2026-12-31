@@ -25,6 +25,7 @@
 
 #ifdef BUILD_CUDA_MODULE
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -50,7 +51,8 @@ public:
     static constexpr size_t NUM_SIZE_CLASSES = 11;            // 256B … 256KiB
     static constexpr size_t MIN_SLAB_SIZE = 256 * 1024;       // 256 KiB
     static constexpr size_t MAX_SLAB_SIZE = 8 * 1024 * 1024;  // 8 MiB
-    static constexpr size_t TARGET_BLOCKS_PER_SLAB = 1024;
+    static constexpr size_t INITIAL_BLOCKS = 32;
+    static constexpr size_t MAX_INITIAL_SLAB_SIZE = 2 * 1024 * 1024;
     static constexpr size_t MAX_BLOCKS_PER_CLASS = 512 * 1024;  // tracked cap
 
     struct Stats {
@@ -92,13 +94,16 @@ public:
         return MIN_BLOCK_SIZE << size_class;
     }
 
-    static size_t slab_size_for_class(size_t size_class) {
+    // A rarely used class should not pin a full slab. Once exhausted, add
+    // its current capacity again, up to 8 MiB per expansion. All limits and
+    // capacities are multiples of the block size.
+    static size_t slab_size_for_class(size_t size_class,
+                                      size_t committed_blocks = 0) {
         const size_t block_size = get_block_size(size_class);
-        const size_t target_bytes = block_size * TARGET_BLOCKS_PER_SLAB;
-        const size_t slab_size =
-            std::min(std::max(target_bytes, MIN_SLAB_SIZE), MAX_SLAB_SIZE);
-        return (slab_size / block_size) *
-               block_size;  // round down to block multiple
+        const size_t initial = std::clamp(
+            block_size * INITIAL_BLOCKS, MIN_SLAB_SIZE, MAX_INITIAL_SLAB_SIZE);
+        return std::clamp(
+            committed_blocks * block_size, initial, MAX_SLAB_SIZE);
     }
 
     // ── Allocation / deallocation
@@ -261,7 +266,9 @@ private:
 
     bool allocate_slab(size_t size_class) {
         const size_t block_size = get_block_size(size_class);
-        const size_t slab_size = slab_size_for_class(size_class);
+        // expand_slab serializes both reads and updates of this count.
+        const size_t slab_size = slab_size_for_class(
+            size_class, stats_.blocks_per_class[size_class]);
 
         void* slab_base = nullptr;
         if (cudaMalloc(&slab_base, slab_size) != cudaSuccess) return false;
