@@ -89,16 +89,15 @@ void CudaMemoryPool::configure() {
             return;
         }
 
-        // 64 MiB headroom: keeps typical per-iteration scratch buffers
-        // pool-resident while letting the driver reclaim beyond peak spikes.
-        // UINT64_MAX hoards indefinitely and causes pool overhead inflation.
-        uint64_t threshold = static_cast<uint64_t>(64) << 20;
+        // Small scratch buffers already have a reuse cache. Let the driver
+        // return idle pages from large allocations at synchronization.
+        uint64_t threshold = 8ULL << 20;
         ZT_CUDA_CHECK_SOFT(cudaMemPoolSetAttribute(
             pool, cudaMemPoolAttrReleaseThreshold, &threshold));
 
         ZT_LOG_INFO(
             "CudaMemoryPool: driver pool configured (device {}, "
-            "ReleaseThreshold=64 MiB, CUDA {})",
+            "ReleaseThreshold=8 MiB, CUDA {})",
             device,
             CUDART_VERSION);
 #else
@@ -163,7 +162,7 @@ void* CudaMemoryPool::allocate(size_t bytes, cudaStream_t stream) {
         }
     }
 
-    // ── Tier 2: Bucketed (≤ 16 GiB) ───────────────────────────────────────
+    // ── Tier 2: Bucketed (≤ 8 MiB) ────────────────────────────────────────
     if (bytes <= BUCKET_ALLOC_THRESHOLD) {
         ptr = SizeBucketedPool::instance().try_allocate_cached(bytes, stream);
         if (ptr) {
@@ -199,6 +198,7 @@ void* CudaMemoryPool::allocate(size_t bytes, cudaStream_t stream) {
     }
 
     // ── Tier 3: cudaMallocAsync ────────────────────────────────────────────
+    // Large tensors bypass bucket rounding and the per-size reuse cache.
 #if CUDART_VERSION >= 11020
     {
         cudaError_t err = cudaMallocAsync(&ptr, bytes, stream);

@@ -4,9 +4,9 @@
 // allocations.  Dispatches on request size:
 //
 //   Tier 1  ≤ 256 KiB  → GPUSlabAllocator (power-of-2 size classes, slabs)
-//   Tier 2  ≤ 16 GiB   → SizeBucketedPool (128 log buckets, stream-tagged LIFO)
-//   Tier 3  > 16 GiB    → cudaMallocAsync (driver stream-ordered pool)
-//          or bucket miss
+//   Tier 2  ≤ 8 MiB    → SizeBucketedPool (stream-tagged LIFO)
+//   Tier 3  > 8 MiB    → cudaMallocAsync (exact request, driver pool)
+//          or bucket allocation failure
 //   Tier 4  fallback    → cudaMalloc (direct allocation)
 //
 // Every allocation is tracked in allocation_map_ so deallocate() routes the
@@ -44,8 +44,7 @@ public:
     // ──────────────────────────────────────────────────────────────
 
     static constexpr size_t SLAB_ALLOC_THRESHOLD = 256 * 1024;  // 256 KiB
-    static constexpr size_t BUCKET_ALLOC_THRESHOLD =
-        16ULL * 1024ULL * 1024ULL * 1024ULL;  // 16 GiB
+    static constexpr size_t BUCKET_ALLOC_THRESHOLD = 8 * 1024 * 1024;  // 8 MiB
 
     // ── Allocation method tag
     // ──────────────────────────────────────────────────
@@ -60,7 +59,7 @@ public:
     // ── Lifecycle
     // ──────────────────────────────────────────────────────────────
 
-    // Configure the driver memory pool (ReleaseThreshold = 64 MiB).
+    // Configure the driver memory pool (ReleaseThreshold = 8 MiB).
     // Called lazily on first allocate(); safe to call multiple times.
     void configure();
 

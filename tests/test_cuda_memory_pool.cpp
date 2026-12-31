@@ -1,7 +1,7 @@
-// tests/test_cuda_memory_pool.cu
+// tests/test_cuda_memory_pool.cpp
 //
 // Acceptance tests for the CUDA cache allocator (DESIGN §8.5.E E-5).
-// Compiled with NVCC (BUILD_CUDA_MODULE) so cudaStream_t is visible.
+// Compiled with the host compiler and the GPU runtime headers.
 //
 // These tests exercise the four-tier dispatcher (CudaMemoryPool) and its
 // public lifecycle/statistics surface. The per-thread stream + event pool
@@ -12,13 +12,14 @@
 // Coverage:
 //   CudaMemPool.TransparentAllocate      — MemoryManager routes through pool
 //   CudaMemPool.BucketHitRate            — free then realloc → cache hit
-//   CudaMemPool.SlabReuse                — small block reused via slab
-//   free-list CudaMemPool.RoutingSlabVsBucket      — per-tier counters move
-//   correctly CudaMemPool.MultiStreamReuse         — cross-stream hit bridges
-//   via events CudaMemPool.ReleaseStreamLifecycle   — release_stream then
-//   destroy is clean CudaMemPool.EnvDisable               —
-//   ZT_DISABLE_CUDA_CACHE=1 → direct path CudaMemPool.PrintStatsNoThrow —
-//   Tensor::PrintMemoryPoolStats etc.
+//   CudaMemPool.SlabReuse                — free-list reuse
+//   CudaMemPool.SlabGrowth               — initial sizes and expansion limit
+//   CudaMemPool.RoutingSlabVsBucket      — per-tier counters
+//   CudaMemPool.LargeAllocationRouting   — bucket cutoff and async path
+//   CudaMemPool.MultiStreamReuse         — cross-stream hit bridges
+//   CudaMemPool.ReleaseStreamLifecycle   — release_stream before destroy
+//   CudaMemPool.EnvDisable               — direct allocation
+//   CudaMemPool.PrintStatsNoThrow        — Tensor::PrintMemoryPoolStats etc.
 //
 // Note on env-var handling: cache_disabled_by_env() is read live on every
 // allocate (no caching), so ZT_DISABLE_CUDA_CACHE can be toggled between
@@ -27,6 +28,7 @@
 
 #ifdef BUILD_CUDA_MODULE
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -150,6 +152,37 @@ TEST(CudaMemPool, SlabReuse) {
         << "Slab free-list should have served the second alloc without a miss";
 }
 
+TEST(CudaMemPool, SlabGrowth) {
+    using Slab = zt::GPUSlabAllocator;
+    constexpr size_t KiB = 1024;
+    constexpr size_t MiB = 1024 * KiB;
+    EXPECT_EQ(Slab::slab_size_for_class(Slab::get_size_class(256)), 256 * KiB);
+    EXPECT_EQ(Slab::slab_size_for_class(Slab::get_size_class(16 * KiB)),
+              32 * 16 * KiB);
+
+    // The largest class starts with eight blocks. At exhaustion, double
+    // committed capacity until a single expansion reaches the 8 MiB cap.
+    const auto large = Slab::get_size_class(256 * KiB);
+    EXPECT_EQ(Slab::slab_size_for_class(large), 2 * MiB);
+    EXPECT_EQ(Slab::slab_size_for_class(large, 8), 2 * MiB);
+    EXPECT_EQ(Slab::slab_size_for_class(large, 16), 4 * MiB);
+    EXPECT_EQ(Slab::slab_size_for_class(large, 32), 8 * MiB);
+    EXPECT_EQ(Slab::slab_size_for_class(large, 64), 8 * MiB);
+
+    // Keep the allocations live to force expansion. A previous test may
+    // have already populated this class in a shared test process.
+    zt::Tensor::TrimMemoryPool();
+    const auto& stats = Slab::instance().stats();
+    const auto initial = stats.blocks_per_class[large];
+    const auto options = zt::dtype(zt::kByte).device(zt::Device("cuda:0"));
+    std::vector<zt::Tensor> held;
+    for (size_t i = 1; i <= 17; ++i) {
+        held.push_back(zt::empty({256 * 1024}, options));
+        const size_t expected = i <= 8 ? 8 : (i <= 16 ? 16 : 32);
+        EXPECT_EQ(stats.blocks_per_class[large], std::max(initial, expected));
+    }
+}
+
 // ===========================================================================
 // Routing: per-tier counters reflect the dispatch tier
 // ===========================================================================
@@ -179,6 +212,46 @@ TEST(CudaMemPool, RoutingSlabVsBucket) {
         << "1 MiB allocation should have touched the bucketed tier "
            "(alloc or cache hit)";
 }
+
+#if CUDART_VERSION >= 11020
+TEST(CudaMemPool, LargeAllocationRouting) {
+    auto& pool = zt::CudaMemoryPool::instance();
+    const auto& stats = pool.stats();
+    const auto bucket_count = [&] {
+        return load(stats.bucket_allocs) + load(stats.bucket_cache_hits);
+    };
+    constexpr size_t limit = 8 * 1024 * 1024;
+    const auto buckets = bucket_count();
+    const auto async = load(stats.async_allocs);
+    const auto bytes = load(stats.async_bytes);
+    void* p = pool.allocate(limit);
+    ASSERT_NE(p, nullptr);
+    pool.deallocate(p);
+    EXPECT_EQ(bucket_count(), buckets + 1);
+
+    cudaMemPool_t driver_pool{};
+    int device = 0;
+    ASSERT_EQ(cudaGetDevice(&device), cudaSuccess);
+    ASSERT_EQ(cudaDeviceGetDefaultMemPool(&driver_pool, device), cudaSuccess);
+    uint64_t threshold = 0;
+    ASSERT_EQ(cudaMemPoolGetAttribute(
+                  driver_pool, cudaMemPoolAttrReleaseThreshold, &threshold),
+              cudaSuccess);
+    EXPECT_EQ(threshold, 8ULL << 20);
+
+    // One float past the cutoff should use the exact-size async path.
+    constexpr int64_t count = limit / sizeof(float) + 1;
+    {
+        const auto options = zt::dtype(zt::kFloat).device(zt::Device("cuda:0"));
+        const auto t = zt::ones({count}, options);
+        EXPECT_EQ(load(stats.async_allocs), async + 1);
+        EXPECT_EQ(load(stats.async_bytes), bytes + limit + sizeof(float));
+        EXPECT_EQ(bucket_count(), buckets + 1);
+        EXPECT_EQ(t.narrow(0, count - 1, 1).cpu().item<float>(), 1.F);
+    }
+    zt::cuda::Synchronize();
+}
+#endif
 
 // ===========================================================================
 // Multi-stream reuse: a block freed on stream A is reusable on stream B via

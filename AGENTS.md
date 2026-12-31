@@ -549,7 +549,7 @@ the public `zt/zt/Macros.h`.
 - **CUDA cache allocator (`CudaMemoryPool`, DESIGN §8.5.E)**: `CUDA_Malloc`/
   `CUDA_Free` in `MemoryManagerCUDA.cpp` are thin shims over
   `CudaMemoryPool::allocate/deallocate(bytes, stream)` — the four-tier
-  dispatcher (slab ≤256KB → bucketed ≤16GB → `cudaMallocAsync` → `cudaMalloc`).
+  dispatcher (slab ≤256KiB → bucketed ≤8MiB → `cudaMallocAsync` → `cudaMalloc`).
   `cudaMemcpyAsync` is **not** pooled (only alloc/free are). Transparency is
   load-bearing: `Blob`/`Tensor`/`MemoryManager` are unchanged, so the existing
   CUDA tests double as the regression gate. Env `ZT_DISABLE_CUDA_CACHE=1`
